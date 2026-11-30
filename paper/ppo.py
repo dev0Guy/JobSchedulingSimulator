@@ -128,7 +128,10 @@ def main():
     ap.add_argument("--no-norm-reward", action="store_true", help="disable VecNormalize reward scaling")
     ap.add_argument("--policy", choices=["ptr", "mlp"], default="ptr")
     ap.add_argument("--d-model", type=int, default=64)
-    ap.add_argument("--layers", type=int, default=1)
+    ap.add_argument("--layers", type=int, default=2, help="mixing blocks (DeepSets or transformer layers)")
+    ap.add_argument("--mixer", choices=["deepsets", "transformer"], default="deepsets",
+                    help="how jobs/machines see each other; pointer heads are the same either way")
+    ap.add_argument("--conv-layers", type=int, default=3, help="extra 1x3 conv layers in the grid encoder")
     ap.add_argument("--net", default="256,256", help="--policy mlp: hidden sizes")
     ap.add_argument("--reward-scale", type=float, default=10.0)
     ap.add_argument("--trunc-penalty", type=float, default=1.0)
@@ -152,7 +155,8 @@ def main():
         venv = VecNormalize(venv, norm_obs=False, norm_reward=True, gamma=args.gamma)
     if args.policy == "ptr":
         import ppo  # pickle the class as ppo.PtrPolicy, not __main__.PtrPolicy, so evaluate.py can load it
-        policy, pkw = ppo.PtrPolicy, {"ptr_kw": {"d": args.d_model, "layers": args.layers}}
+        policy, pkw = ppo.PtrPolicy, {"ptr_kw": {"d": args.d_model, "layers": args.layers,
+                                                "mixer": args.mixer, "conv_layers": args.conv_layers}}
     else:
         hidden = [int(x) for x in args.net.split(",") if x]
         policy, pkw = "MultiInputPolicy", {"net_arch": {"pi": hidden, "vf": hidden}}

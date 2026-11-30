@@ -156,36 +156,80 @@ class GridEncoder(nn.Module):
     machine's free capacity. A Conv2d with kernel 1 x n_ticks reads each
     resource's whole time row with the same filters (weights shared across
     resources), giving `channels` features per resource; an MLP mixes the
-    n_res x channels features into one vector of size d."""
+    n_res x channels features into one vector of size d.
 
-    def __init__(self, n_res: int, n_ticks: int, d: int, channels: int = 32):
+    conv_layers > 0 first stacks that many 1x3 convolutions along time (same
+    padding, ReLU), so local patterns (a demand step, a free gap) are found
+    before the full-row filter."""
+
+    def __init__(self, n_res: int, n_ticks: int, d: int, channels: int = 32, conv_layers: int = 0):
         super().__init__()
         self.n_res, self.n_ticks = n_res, n_ticks
-        self.conv = nn.Conv2d(1, channels, kernel_size=(1, n_ticks))
+        pre, c_in = [], 1
+        for _ in range(conv_layers):
+            pre += [nn.Conv2d(c_in, channels, kernel_size=(1, 3), padding=(0, 1)), nn.ReLU()]
+            c_in = channels
+        self.pre = nn.Sequential(*pre)  # empty: old checkpoints load unchanged
+        self.conv = nn.Conv2d(c_in, channels, kernel_size=(1, n_ticks))
         self.mlp = nn.Sequential(nn.Linear(n_res * channels, d), nn.ReLU(), nn.Linear(d, d))
 
     def forward(self, grid):  # (B, N, n_res*n_ticks) -> (B, N, d)
         B, N, _ = grid.shape
         x = grid.reshape(B * N, 1, self.n_res, self.n_ticks)
-        x = torch.relu(self.conv(x))            # (B*N, C, n_res, 1)
+        x = torch.relu(self.conv(self.pre(x)))  # (B*N, C, n_res, 1)
         return self.mlp(x.flatten(1)).reshape(B, N, -1)
+
+
+class DeepSetsBlock(nn.Module):
+    """Transformer-free context mixing: every token is updated from itself and
+    the masked mean of all tokens, h <- h + MLP([h, mean(h)]). Permutation
+    equivariant and works for any number of tokens, like attention, but
+    linear in the number of jobs."""
+
+    def __init__(self, d: int):
+        super().__init__()
+        self.mlp = nn.Sequential(nn.Linear(2 * d, 2 * d), nn.ReLU(), nn.Linear(2 * d, d))
+        self.norm = nn.LayerNorm(d)
+
+    def forward(self, h, keep):  # keep (B, N) bool
+        w = keep.float()[..., None]
+        mean = (h * w).sum(1, keepdim=True) / w.sum(1, keepdim=True).clamp(min=1)
+        return self.norm(h + self.mlp(torch.cat([h, mean.expand_as(h)], -1)))
+
+
+def masked_pool(h, keep):
+    """(B, N, d), (B, N) -> (B, 2d): masked mean and max over tokens."""
+    w = keep.float()[..., None]
+    mean = (h * w).sum(1) / w.sum(1).clamp(min=1)
+    mx = h.masked_fill(~keep[..., None], float("-inf")).max(1).values
+    return torch.cat([mean, mx], -1)
 
 
 class PointerNet(nn.Module):
     def __init__(self, n_res: int, n_ticks: int, d: int = 64, heads: int = 4, layers: int = 1,
-                 channels: int = 32):
+                 channels: int = 32, mixer: str = "transformer", conv_layers: int = 0):
+        """mixer: "transformer" (attention between jobs and machines, then an
+        attention glimpse) or "deepsets" (DeepSetsBlock x layers, then mean+max
+        pooling for q). conv_layers: extra 1x3 convs in the grid encoder."""
         super().__init__()
+        if mixer not in ("transformer", "deepsets"):
+            raise ValueError(f"unknown mixer {mixer!r}")
+        self.mixer = mixer
         self.d, self.grid_len = d, n_res * n_ticks
         # jobs and machines share the grid encoder and the token projection;
         # a job's token also sees its JOB_EXTRA scalars (zeros for machines),
         # and the type embedding tells the two apart
-        self.grid = GridEncoder(n_res, n_ticks, d, channels)
+        self.grid = GridEncoder(n_res, n_ticks, d, channels, conv_layers)
         self.token = nn.Linear(d + JOB_EXTRA, d)  # merges the scalars in; one layer is enough
         self.type_emb = nn.Parameter(torch.zeros(2, d))  # job / machine
-        layer = nn.TransformerEncoderLayer(d, heads, 4 * d, dropout=0.0, batch_first=True)
-        self.enc = nn.TransformerEncoder(layer, layers)
-        self.glimpse = nn.MultiheadAttention(d, heads, batch_first=True)
-        self.q0 = nn.Parameter(torch.randn(1, 1, d) * 0.02)
+        if mixer == "transformer":
+            layer = nn.TransformerEncoderLayer(d, heads, 4 * d, dropout=0.0, batch_first=True)
+            self.enc = nn.TransformerEncoder(layer, layers)
+            self.glimpse = nn.MultiheadAttention(d, heads, batch_first=True)
+            self.q0 = nn.Parameter(torch.randn(1, 1, d) * 0.02)
+        else:
+            self.blocks = nn.ModuleList(DeepSetsBlock(d) for _ in range(layers))
+            self.pool = nn.Sequential(nn.Linear(2 * d, d), nn.ReLU())
         # pointer
         self.W1 = nn.Linear(d, d, bias=False)
         self.W2 = nn.Linear(d, d)
@@ -205,9 +249,15 @@ class PointerNet(nn.Module):
         tm = self.token(torch.cat([self.grid(mach), mach.new_zeros(B, M, JOB_EXTRA)], -1))
         x = torch.cat([tj + self.type_emb[0], tm + self.type_emb[1]], 1)
         pad = torch.cat([~valid, torch.zeros(B, M, dtype=torch.bool, device=jobs.device)], 1)
-        h = self.enc(x, src_key_padding_mask=pad)
-        q, _ = self.glimpse(self.q0.expand(B, 1, self.d), h, h, key_padding_mask=pad)
-        q = q[:, 0]
+        if self.mixer == "transformer":
+            h = self.enc(x, src_key_padding_mask=pad)
+            q, _ = self.glimpse(self.q0.expand(B, 1, self.d), h, h, key_padding_mask=pad)
+            q = q[:, 0]
+        else:
+            h = x
+            for blk in self.blocks:
+                h = blk(h, ~pad)
+            q = self.pool(masked_pool(h, ~pad))
         hj, hm = h[:, :J], h[:, J:]
         u = self.v(torch.tanh(self.W1(hj) + self.W2(q)[:, None])).squeeze(-1)          # (B,J)
         pair = torch.einsum("bjd,bmd->bjm", self.W3(hj), self.W4(hm)) / math.sqrt(self.d)
