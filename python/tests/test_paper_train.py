@@ -225,3 +225,21 @@ def test_tournament_groups_pad_and_maps_back():
     wm = window_mask(mask, np.array([3, 7]), W, M)
     assert wm[:2].all() and not wm[2:-1].any() and wm[-1]
     assert window_obs(obs, np.array([3, 7]), W)["age"][:2].tolist() == [3, 7]
+
+
+def test_deepsets_cnn_pointer_net_is_permutation_equivariant_and_size_free():
+    import torch
+    from ptrmcts import PointerNet
+    torch.manual_seed(0)
+    net = PointerNet(2, 20, d=32, layers=2, mixer="deepsets", conv_layers=3).eval()
+    assert not hasattr(net, "enc")
+    for J in (5, 12):
+        jobs = torch.rand(1, J, 43)
+        jobs[..., -1] = 1
+        mach = torch.rand(1, 1, 40)
+        valid = torch.ones(1, J, dtype=torch.bool)
+        mask = torch.ones(1, J + 1, dtype=torch.bool)
+        perm = torch.randperm(J)
+        l1, v1 = net(jobs, mach, valid, mask)
+        l2, v2 = net(jobs[:, perm], mach, valid, mask)
+        assert torch.allclose(l1[0, :J][perm], l2[0, :J], atol=1e-5) and torch.allclose(v1, v2, atol=1e-5)
