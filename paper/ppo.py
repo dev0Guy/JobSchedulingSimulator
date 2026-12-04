@@ -4,7 +4,7 @@
     PYTHONPATH=python:paper python paper/ppo.py --steps 2000000 --out paper/out/ppo.zip
     PYTHONPATH=python:paper python paper/evaluate.py paper/out/ptr.pt --ppo paper/out/ppo.zip
 
-Same env (ENV_KW), same reward (slowdown, scaled by 1/--reward-scale), and the
+Same env (--workload), same reward (slowdown or makespan, scaled by 1/--reward-scale), and the
 same max_ticks cut-off penalty as train.py. Illegal actions are masked through
 env.action_masks(). The policy is the pointer net itself (PtrPolicy: same
 PointerNet as train.py, its logits as the action distribution and its value
@@ -29,7 +29,7 @@ import torch
 from sb3_contrib.common.maskable.distributions import MaskableCategoricalDistribution
 from sb3_contrib.common.maskable.policies import MaskableActorCriticPolicy
 
-from ptrmcts import TRAIN_SEED_BLOCK, PointerNet, env_config, with_jobs, train_seed_range, truncation_penalty
+from ptrmcts import TRAIN_SEED_BLOCK, WORKLOADS, PointerNet, env_config, with_jobs, train_seed_range, truncation_penalty
 from sched_env import SchedEnv
 
 
@@ -135,6 +135,8 @@ def main():
     ap.add_argument("--net", default="256,256", help="--policy mlp: hidden sizes")
     ap.add_argument("--reward-scale", type=float, default=10.0)
     ap.add_argument("--trunc-penalty", type=float, default=1.0)
+    ap.add_argument("--workload", choices=list(WORKLOADS), default="deeprm",
+                    help="deeprm: Poisson arrivals, slowdown reward; packing: equal-length jobs all at tick 0, makespan reward")
     ap.add_argument("--psplib", default=None)
     ap.add_argument("--jobs", type=int, default=None,
                     help="jobs per episode (= job slots); evaluate on more with evaluate.py --jobs (tournament)")
@@ -146,7 +148,7 @@ def main():
     from sb3_contrib import MaskablePPO
     from stable_baselines3.common.vec_env import DummyVecEnv, VecNormalize
 
-    env_kw = with_jobs(env_config(args.psplib), args.jobs)
+    env_kw = with_jobs(env_config(args.psplib, args.workload), args.jobs)
     seeds = train_seed_range(args.seed, TRAIN_SEED_BLOCK)
     venv = DummyVecEnv([
         (lambda i=i: TrainEnv(env_kw, seeds, i, args.envs, args.reward_scale, args.trunc_penalty))

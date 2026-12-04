@@ -20,13 +20,23 @@ Outputs go to `paper/out/`, which git ignores: `ptr.pt` holds the weights, the c
 
 `ENV_KW` in `ptrmcts.py` defines the environment:
 - 1 DeepRM machine;
-- 80 Poisson jobs at 0.8 per tick;
+- 20 Poisson jobs at 0.8 per tick;
 - 2 resources;
 - a 20-tick horizon;
-- a waiting pool with one slot per job (80), so it is never full: no job is rejected and the model always sees every waiting job;
+- a waiting pool with one slot per job (20), so it is never full: no job is rejected and the model always sees every waiting job;
 - the DeepRM slowdown reward.
 
 Its sum over an episode is minus the total slowdown.
+
+`--workload packing` (train.py, ppo.py; evaluate.py for heuristics alone) is a
+second scenario: 20 jobs (`--jobs N` for more), all there at tick 0, 5 ticks
+each, demand 10-70% per resource, and the `makespan` reward (-1 per tick). No
+job is shorter than another, so sjf equals fifo and only packing matters.
+Report it next to the default scenario, not instead of it.
+
+MCTS restores states by replaying the episode's seed, so with Poisson arrivals
+its search sees the real future arrivals, which heuristics and PPO do not.
+In the packing scenario every job is known at tick 0, so this does not apply.
 
 ## Model
 

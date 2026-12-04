@@ -68,7 +68,8 @@ truncated at `max_ticks`.
 
 Rewards come from the `Reward` port (`engine.setReward`): `neg_in_system`
 = −(waiting + running) (the default when none is set), `neg_waiting` =
-−waiting, `slowdown` = −Σ 1/T_j over jobs in system (DeepRM), `zero`.
+−waiting, `slowdown` = −Σ 1/T_j over jobs in system (DeepRM), `makespan` =
+−1, `zero`.
 
 ## Adding an adapter
 

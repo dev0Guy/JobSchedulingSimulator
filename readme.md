@@ -52,7 +52,7 @@ sim [options]
   --policy <name>     scheduling policy    (default fifo)
   --observe <spec>    observer, repeatable (viz, metrics, log)
   --res <n> --ticks <n> --pool <n> --seed <n> --episodes <n>
-  --reward neg_in_system|neg_waiting|slowdown|zero  --max-ticks <n>
+  --reward neg_in_system|neg_waiting|slowdown|makespan|zero  --max-ticks <n>
   --list              all adapters and their options
 ```
 
@@ -70,7 +70,7 @@ zig build run -- --machines deeprm:n=2 --res 2 --ticks 30 --policy sjf
 | Machines / profiles | `random`, `deeprm` |
 | Job arrivals | `poisson`, `mmpp` (bursty), `pareto` (heavy-tailed), `selfsimilar`, `batch` |
 | Policies | `fifo`, `fifo_strict`, `sjf`, `best_fit`, `tetris`, `tetris_srpt`, `packer`, `random` |
-| Rewards | `neg_in_system` (default), `neg_waiting`, `slowdown` (DeepRM), `zero` |
+| Rewards | `neg_in_system` (default), `neg_waiting`, `slowdown` (DeepRM), `makespan`, `zero` |
 | Observers | `viz`, `metrics`, `log`, `trace` (JSON Lines for offline replay) |
 
 ## Build options

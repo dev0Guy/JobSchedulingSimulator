@@ -651,12 +651,14 @@ test "scenario: reward kinds" {
     const jobs = [_]JobSpec{ .{ .dur = 2, .demand = &.{10} }, .{ .dur = 2, .demand = &.{10} } };
     var in_sys = A.rewards.NegInSystem{};
     var waiting = A.rewards.NegWaiting{};
+    var makespan = A.rewards.Makespan{};
     var zero = A.rewards.Zero{};
     var slow = A.rewards.Slowdown{};
     const want = [_]struct { r: ?sched.ports.Reward, v: f64 }{
         .{ .r = null, .v = -6 }, // default = neg_in_system
         .{ .r = .init(&in_sys), .v = -6 }, // 2+2+1+1
         .{ .r = .init(&waiting), .v = -2 }, // 1+1
+        .{ .r = .init(&makespan), .v = -4 }, // 4 ticks until both are done
         .{ .r = .init(&zero), .v = 0 },
         // slowdown: −Σ 1/T per job per tick in system; job0 2 ticks, job1 4 ticks,
         // T = 2 → −(2 + 4)/2 = −3 = −(slowdown 1 + slowdown 2)

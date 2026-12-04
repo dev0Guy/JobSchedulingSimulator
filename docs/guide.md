@@ -40,7 +40,7 @@ Always use ReleaseFast for real measurements; Debug is ~10–50× slower.
 | `--policy <spec>` | `fifo`, `fifo_strict`, `sjf`, `best_fit`, `tetris`, `tetris_srpt[:weight=w]`, `packer`, `random` | `fifo` |
 | `--observe <spec>` | `viz`, `metrics`, `log` (repeatable) | none |
 | `--res`, `--ticks`, `--pool` | resources, horizon, waiting slots | 10, 100, 128 |
-| `--reward <spec>` | `neg_in_system`, `neg_waiting`, `slowdown`, `zero` | `neg_in_system` |
+| `--reward <spec>` | `neg_in_system`, `neg_waiting`, `slowdown`, `makespan`, `zero` | `neg_in_system` |
 | `--max-ticks <n>` | truncate episodes | never |
 | `--seed`, `--episodes` | first seed; episode *i* uses `seed + i` | 42, 1 |
 | `--list` | every adapter with its options | |
@@ -121,6 +121,7 @@ waiting jobs and the running jobs (id, machine, start, duration).
 |---|---|---|
 | `neg_in_system` (default) | −(waiting + running) | −Σ (wait + duration): mean time in system |
 | `neg_waiting` | −waiting | −Σ wait |
+| `makespan` | −1 | −makespan |
 | `slowdown:min_dur=1` | −Σ 1/max(T_j, min_dur) over jobs in system | −Σ (wait + T_j)/T_j: total slowdown (DeepRM, Mao et al. 2016); `min_dur > 1` gives bounded slowdown |
 | `zero` | 0 | heuristics / benchmarks |
 

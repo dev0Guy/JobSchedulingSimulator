@@ -66,6 +66,18 @@ ENV_KW = dict(
     max_ticks=2000,
 )
 
+# Second scenario: packing. Every job is at the machine from tick 0 and runs
+# 5 ticks, so there is no short job to put first (sjf = fifo) and only how well
+# demands fit together matters. The objective is makespan. With no future
+# arrivals, MCTS (which replays the episode's real seed) also has no unfair
+# knowledge over online policies here, unlike with Poisson arrivals.
+WORKLOADS = {
+    "deeprm": ENV_KW,
+    "packing": {**ENV_KW, "machines": "random:n=1,caps=100/100,dur=5-5,demand=10-70",
+                "jobs": f"batch:n={N_JOBS}", "reward": "makespan"},
+}
+BC_TEACHER = {"deeprm": "sjf", "packing": "tetris"}  # default teacher per workload
+
 # Seed ranges: training and evaluation never share a workload.
 EVAL_SEED_START = 10**12  # training uses seed·10⁶ + episode
 TRAIN_SEED_BLOCK = 10**6   # episodes per --seed value
@@ -95,11 +107,13 @@ def atomic_write(path, write) -> None:
         raise
 
 
-def env_config(psplib: str | None = None) -> dict:
-    """ENV_KW, or with job profiles from PSPLIB instances (a .sm file or a
+def env_config(psplib: str | None = None, workload: str = "deeprm") -> dict:
+    """WORKLOADS[workload], or ENV_KW with job profiles from PSPLIB instances (a .sm file or a
     directory of them): 4 renewable resources, demand / availability x 100."""
     if not psplib:
-        return dict(ENV_KW)
+        return dict(WORKLOADS[workload])
+    if workload != "deeprm":
+        raise ValueError("--psplib cannot be combined with --workload")
     path = os.path.abspath(psplib)
     if not os.path.exists(path):
         raise FileNotFoundError(path)
@@ -381,9 +395,15 @@ def truncation_penalty(env, mult: float = 1.0) -> float:
         -mult * sum_j [ (now + dur_j) / dur_j + CUTOFF_CONST ]
 
     Without it, a policy that never places some job pays only 1/dur per tick
-    until the cut, which looks cheap and teaches it to starve jobs."""
+    until the cut, which looks cheap and teaches it to starve jobs.
+
+    With the makespan reward (-1 per tick) the same idea in its units: the
+    waiting jobs are run one after another after the cut, so each costs
+    dur_j + CUTOFF_CONST ticks."""
     raw = env.raw()
     dur = np.maximum(raw["duration"][raw["valid"]].astype(np.float64), 1.0)
+    if env.reward == "makespan":
+        return -mult * float(np.sum(dur + CUTOFF_CONST))
     return -mult * float(np.sum((raw["now"] + dur) / dur + CUTOFF_CONST))
 
 

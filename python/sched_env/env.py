@@ -53,6 +53,7 @@ class SchedEnv(gym.Env):
         render_mode: str | None = None,
     ):
         self._lib = _lib.load()
+        self.reward = reward
         self._spec = (machines.encode(), jobs.encode(), reward.encode())  # keep bytes alive
         cfg = _lib.SimConfig(
             self._spec[0], self._spec[1], n_res, n_ticks, max_jobs, self._spec[2],
