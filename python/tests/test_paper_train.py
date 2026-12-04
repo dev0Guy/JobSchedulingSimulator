@@ -243,3 +243,60 @@ def test_deepsets_cnn_pointer_net_is_permutation_equivariant_and_size_free():
         l1, v1 = net(jobs, mach, valid, mask)
         l2, v2 = net(jobs[:, perm], mach, valid, mask)
         assert torch.allclose(l1[0, :J][perm], l2[0, :J], atol=1e-5) and torch.allclose(v1, v2, atol=1e-5)
+
+
+def test_packing_workload_return_is_minus_makespan():
+    from ptrmcts import WORKLOADS, with_jobs
+    from sched_env import SchedEnv
+    env = SchedEnv(**with_jobs(WORKLOADS["packing"], 30))
+    spans = {}
+    for pol in ("sjf", "fifo", "tetris"):
+        spans[pol] = []
+        for seed in range(20):
+            env.reset(seed=seed)
+            assert env.raw()["valid"].sum() == 30  # every job is there at tick 0
+            assert set(env.raw()["duration"]) == {5}
+            ret, done = 0.0, False
+            while not done:
+                _, r, term, trunc, info = env.step(env.policy_action(pol))
+                ret += r
+                done = term or trunc
+            assert term and info["stats"]["placed"] == 30
+            assert ret == -info["stats"]["makespan"]
+            spans[pol].append(info["stats"]["makespan"])
+    assert spans["sjf"] == spans["fifo"]  # nothing to sort by
+    assert np.mean(spans["tetris"]) < np.mean(spans["sjf"])
+
+
+def test_makespan_cutoff_penalty_is_in_ticks():
+    from ptrmcts import WORKLOADS, with_jobs
+    from sched_env import SchedEnv
+    env = SchedEnv(**{**with_jobs(WORKLOADS["packing"], 4), "max_ticks": 3})
+    env.reset(seed=0)
+    trunc = False
+    while not trunc:
+        _, _, _, trunc, _ = env.step(env.action_space.n - 1)
+    assert truncation_penalty(env) == -4 * (5 + 10)
+
+
+def test_checkpoint_is_written_even_if_every_net_is_rejected(tmp_path, monkeypatch):
+    import torch
+    import train
+    monkeypatch.setattr(train, "greedy_score", lambda *a: -1.0)  # never better than the first
+    out = tmp_path / "ptr.pt"
+    monkeypatch.setattr(sys, "argv", ["train.py", "--workload", "packing", "--jobs", "5", "--iters", "2", "--episodes", "1",
+                                      "--sims", "2", "--bc-episodes", "2", "--bc-epochs", "1", "--updates", "1",
+                                      "--batch", "8", "--out", str(out)])
+    train.main()
+    ck = torch.load(out, weights_only=True)
+    assert [r["accepted"] for r in ck["log"]] == [False, False]
+    assert ck["env"]["reward"] == "makespan" and ck["args"]["bc_teacher"] == "tetris"
+
+
+def test_cut_off_episode_does_not_report_a_short_makespan(tmp_path):
+    import evaluate
+    from ptrmcts import WORKLOADS, with_jobs
+    from sched_env import SchedEnv
+    env = SchedEnv(**{**with_jobs(WORKLOADS["packing"], 4), "max_ticks": 30})
+    m, _ = evaluate.run(env, 0, lambda e, o, s, p: e.action_space.n - 1, tmp_path / "t.jsonl")  # always wait
+    assert m["truncated"] == 1 and m["unplaced"] == 4 and m["makespan"] == 30

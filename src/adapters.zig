@@ -28,6 +28,7 @@ pub const generators = struct {
 pub const rewards = struct {
     pub const NegInSystem = @import("adapters/rewards/basic.zig").NegInSystem;
     pub const NegWaiting = @import("adapters/rewards/basic.zig").NegWaiting;
+    pub const Makespan = @import("adapters/rewards/basic.zig").Makespan;
     pub const Zero = @import("adapters/rewards/basic.zig").Zero;
     pub const Slowdown = @import("adapters/rewards/slowdown.zig").Slowdown;
 };

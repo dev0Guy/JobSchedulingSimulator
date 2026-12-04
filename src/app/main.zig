@@ -17,7 +17,7 @@ const usage_text =
     \\  --res <n>           resources per machine (default 10)
     \\  --ticks <n>         horizon in ticks      (default 100)
     \\  --pool <n>          waiting-job slots     (default 128)
-    \\  --reward <spec>     neg_in_system | neg_waiting | slowdown | zero
+    \\  --reward <spec>     neg_in_system | neg_waiting | slowdown | makespan | zero
     \\  --max-ticks <n>     truncate episodes at this tick
     \\  --seed <n>          random seed           (default 42)
     \\  --episodes <n>      episodes to run       (default 1)

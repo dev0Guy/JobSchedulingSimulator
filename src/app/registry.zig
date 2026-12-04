@@ -191,6 +191,10 @@ pub fn reward(arena: std.mem.Allocator, s: Spec) !ports.Reward {
         try s.only(&.{});
         return .init(try arena.create(A.rewards.NegWaiting));
     }
+    if (std.mem.eql(u8, s.name, "makespan")) {
+        try s.only(&.{});
+        return .init(try arena.create(A.rewards.Makespan));
+    }
     if (std.mem.eql(u8, s.name, "zero")) {
         try s.only(&.{});
         return .init(try arena.create(A.rewards.Zero));
@@ -355,6 +359,7 @@ pub const list_text =
     \\Rewards (--reward), per elapsed tick:
     \\  neg_in_system           -(waiting + running)        (default)
     \\  neg_waiting             -waiting
+    \\  makespan                -1 per tick (return = -makespan)
     \\  slowdown  min_dur=1     -sum 1/max(T_j, min_dur) over jobs in system (DeepRM)
     \\  zero                    0
     \\

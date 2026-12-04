@@ -4,7 +4,7 @@
     PYTHONPATH=python:paper python paper/train.py --iters 20 --out paper/out/ptr.pt
 
 1. (optional) Behaviour cloning warm start: imitate a built-in heuristic
-   (default tetris_srpt) so search starts from a sensible prior.
+   (default sjf, or tetris with --workload packing) so search starts from a sensible prior.
 2. Self-play: each step runs MCTS from the current state; the visit
    distribution π is the policy target, the discounted (scaled) return the
    value target. Actions are sampled from π for the first `--explore-steps`
@@ -32,8 +32,8 @@ import numpy as np
 import torch
 import torch.nn.functional as F
 
-from ptrmcts import (MCTS, PointerNet, atomic_write, collate, env_config, evaluate_net, featurize, fingerprint,
-                     train_seed_range, truncation_penalty, value_h)
+from ptrmcts import (BC_TEACHER, WORKLOADS, MCTS, PointerNet, atomic_write, collate, env_config, evaluate_net, featurize, fingerprint,
+                     train_seed_range, truncation_penalty, value_h, with_jobs)
 from sched_env import SchedEnv
 
 
@@ -192,7 +192,8 @@ def main():
     ap.add_argument("--episodes", type=int, default=4, help="self-play episodes per iteration")
     ap.add_argument("--sims", type=int, default=32, help="MCTS simulations per move")
     ap.add_argument("--explore-steps", type=int, default=30, help="sample from π for the first N moves")
-    ap.add_argument("--bc-teacher", default="sjf", help="built-in policy to imitate first ('' = none)")
+    ap.add_argument("--bc-teacher", default=None,
+                    help="built-in policy to imitate first ('' = none; default sjf, tetris for --workload packing)")
     ap.add_argument("--bc-episodes", type=int, default=40)
     ap.add_argument("--bc-epochs", type=int, default=5)
     ap.add_argument("--updates", type=int, default=50, help="gradient steps per iteration")
@@ -217,6 +218,9 @@ def main():
     ap.add_argument("--mcts-batch", type=int, default=8, help="leaves per network call in MCTS (1 = unbatched)")
     ap.add_argument("--d-model", type=int, default=64)
     ap.add_argument("--layers", type=int, default=1, help="transformer encoder layers")
+    ap.add_argument("--workload", choices=list(WORKLOADS), default="deeprm",
+                    help="deeprm: Poisson arrivals, slowdown reward; packing: equal-length jobs all at tick 0, makespan reward")
+    ap.add_argument("--jobs", type=int, default=None, help="jobs per episode (= job slots)")
     ap.add_argument("--psplib", default=None,
                     help="take job profiles from PSPLIB instances (.sm file or directory) instead of DeepRM")
     ap.add_argument("--seed", type=int, default=0)
@@ -225,6 +229,8 @@ def main():
     ap.add_argument("--device", default="cpu")
     ap.add_argument("--out", default="paper/out/ptr.pt")
     args = ap.parse_args()
+    if args.bc_teacher is None:
+        args.bc_teacher = BC_TEACHER[args.workload]
     if args.sims < 1:
         ap.error("--sims must be >= 1")
     if args.pi_temp <= 0:
@@ -242,7 +248,7 @@ def main():
     rng = np.random.default_rng(args.seed)
     device = torch.device(args.device)
 
-    env_kw = env_config(args.psplib)
+    env_kw = with_jobs(env_config(args.psplib, args.workload), args.jobs)
     env = SchedEnv(**env_kw)
     net_kw = {"d": args.d_model, "layers": args.layers}
     net = PointerNet.for_env(env, **net_kw).to(device)
@@ -289,20 +295,30 @@ def main():
     if gate_seeds:
         print(f"gate: initial greedy return {best_score:.2f} on {len(gate_seeds)} seeds")
     print(f"self-play: {workers} worker(s), training on {device}")
+
+    def save():
+        ck = {"model": net.state_dict(), "d_model": args.d_model, "net": net_kw, "env": env_kw,
+              "args": vars(args), "log": log}
+        atomic_write(out, lambda p: torch.save(ck, p))
+
+    save()  # the warm-started net: it stays the result if no iteration beats it
     for it in range(args.iters):
         t0 = time.time()
         state = {k: v.detach().cpu() for k, v in net.state_dict().items()}
         jobs = [(state, next(seeds), vars(args)) for _ in range(args.episodes)]
         results = pool.map(self_play_episode, jobs) if pool else [self_play_episode(j) for j in jobs]
-        rets, slow = [], []
+        rets, slow, spans = [], [], []
         for d, stats, ret in results:
             buffer.extend(d)
             rets.append(ret)
             slow.append(-ret / max(1, stats["placed"]))
+            spans.append(stats["makespan"])
         net.train()
         pl, vl = fit(net, opt, buffer, args, device, rng, anchor)
-        rec = {"iter": it, "return": float(np.mean(rets)), "slowdown_per_job": float(np.mean(slow)),
+        rec = {"iter": it, "return": float(np.mean(rets)), "makespan": float(np.mean(spans)),
                "policy_loss": pl, "value_loss": vl, "buffer": len(buffer)}
+        if env.reward == "slowdown":  # only then is the return minus the total slowdown
+            rec["slowdown_per_job"] = float(np.mean(slow))
         keep = True
         if gate_seeds:
             score = greedy_score(env, net, gate_seeds, device, args.trunc_penalty)
@@ -315,10 +331,7 @@ def main():
         rec["sec"] = round(time.time() - t0, 1)
         log.append(rec)
         print(json.dumps(rec))
-        if keep:  # --out always holds the best net so far
-            ck = {"model": net.state_dict(), "d_model": args.d_model, "net": net_kw, "env": env_kw,
-                  "args": vars(args), "log": log}
-            atomic_write(out, lambda p: torch.save(ck, p))
+        save()  # a rejected net was rolled back above, so this is the best net so far
     if pool:
         pool.close()
         pool.join()
