@@ -126,11 +126,13 @@ def main():
     ap.add_argument("--episodes", type=int, default=20)
     ap.add_argument("--seed-start", type=int, default=EVAL_SEED_START)
     ap.add_argument("--sims", type=int, default=32, help="MCTS simulations per move (0 = skip ptr+mcts)")
+    ap.add_argument("--rollout", default=None,
+                    help="ptr+mcts: value leaves by playing this built-in policy to the end (e.g. tetris) instead of the value head")
     ap.add_argument("--policies", default=",".join(BUILTIN))
     ap.add_argument("--max-ticks", type=int, default=2000,
                     help="end (truncate) an episode after this many ticks; counted in the 'truncated' column")
     ap.add_argument("--workload", choices=list(WORKLOADS), default=None,
-                    help="heuristics only (a model brings its own env). deeprm: Poisson arrivals, slowdown reward; packing: equal-length jobs all at tick 0, makespan reward")
+                    help="heuristics only (a model brings its own env). deeprm: Poisson arrivals, slowdown reward; packing: equal-length jobs all at tick 0, makespan reward; packing_small: same, demand 15-55%%")
     ap.add_argument("--jobs", type=int, default=None,
                     help="evaluate on this many jobs per episode; a PPO model trained on fewer job slots "
                          "picks actions by tournament (paper/tournament.py)")
@@ -182,8 +184,8 @@ def main():
         policies["ptr"] = lambda e, o, s, p: act_greedy(net, o, e.action_masks(), device)
         if args.sims:
             mcts = MCTS(net, env_kw, device, sims=args.sims, gamma=tr["gamma"], reward_scale=tr["reward_scale"],
-                        trunc_penalty=tr.get("trunc_penalty", 0.0))
-            policies[f"ptr+mcts{args.sims}"] = (
+                        trunc_penalty=tr.get("trunc_penalty", 0.0), rollout=args.rollout)
+            policies[f"ptr+mcts{args.sims}" + (f"+{args.rollout}" if args.rollout else "")] = (
                 lambda e, o, s, p: int(np.argmax(mcts.search(s, p, fingerprint(e), noise=False))))
 
     if args.ppo:
