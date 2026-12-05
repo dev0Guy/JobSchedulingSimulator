@@ -160,6 +160,29 @@ def test_batched_search_matches_visit_budget():
     env.close()
 
 
+def test_rollout_leaf_value_is_the_rollout_policys_real_return():
+    import torch
+    from ptrmcts import MCTS, WORKLOADS, PointerNet, fingerprint, with_jobs
+    from sched_env import SchedEnv
+    kw = with_jobs(WORKLOADS["packing_small"], 8)
+    env = SchedEnv(**kw)
+    env.reset(seed=3)
+    span, done = 0, False
+    while not done:
+        _, r, term, cut, _ = env.step(env.policy_action("tetris"))
+        span -= r
+        done = term or cut
+    net = PointerNet.for_env(env).eval()
+    mc = MCTS(net, kw, sims=12, gamma=1.0, reward_scale=10.0, rollout="tetris")
+    mc.rp.restore(3, [])
+    assert mc._rollout() == -span / 10.0          # undiscounted, scaled: -makespan / scale
+    env.reset(seed=3)
+    with torch.no_grad():
+        c = mc.search(3, [], fingerprint(env), noise=False)
+    assert c.sum() == 12 and (c[~env.action_masks()] == 0).all()
+    env.close()
+
+
 def test_fit_mixes_fixed_teacher_share_into_every_batch(monkeypatch):
     import types
     import train
@@ -243,6 +266,19 @@ def test_deepsets_cnn_pointer_net_is_permutation_equivariant_and_size_free():
         l1, v1 = net(jobs, mach, valid, mask)
         l2, v2 = net(jobs[:, perm], mach, valid, mask)
         assert torch.allclose(l1[0, :J][perm], l2[0, :J], atol=1e-5) and torch.allclose(v1, v2, atol=1e-5)
+
+
+def test_packing_small_is_packing_with_smaller_demand():
+    from ptrmcts import BC_TEACHER, WORKLOADS, with_jobs
+    from sched_env import SchedEnv
+    w = WORKLOADS["packing_small"]
+    assert {k: v for k, v in w.items() if k != "machines"} == {k: v for k, v in WORKLOADS["packing"].items() if k != "machines"}
+    assert BC_TEACHER["packing_small"] == "tetris"
+    env = SchedEnv(**with_jobs(w, 50))
+    for seed in range(5):
+        obs, _ = env.reset(seed=seed)
+        d = obs["jobs"][:, :, 0][obs["valid"] > 0] * 100
+        assert len(d) == 50 and d.min() >= 15 - 1e-3 and d.max() <= 55 + 1e-3
 
 
 def test_packing_workload_return_is_minus_makespan():

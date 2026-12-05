@@ -219,7 +219,7 @@ def main():
     ap.add_argument("--d-model", type=int, default=64)
     ap.add_argument("--layers", type=int, default=1, help="transformer encoder layers")
     ap.add_argument("--workload", choices=list(WORKLOADS), default="deeprm",
-                    help="deeprm: Poisson arrivals, slowdown reward; packing: equal-length jobs all at tick 0, makespan reward")
+                    help="deeprm: Poisson arrivals, slowdown reward; packing: equal-length jobs all at tick 0, makespan reward; packing_small: same, demand 15-55%%")
     ap.add_argument("--jobs", type=int, default=None, help="jobs per episode (= job slots)")
     ap.add_argument("--psplib", default=None,
                     help="take job profiles from PSPLIB instances (.sm file or directory) instead of DeepRM")

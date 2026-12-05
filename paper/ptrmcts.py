@@ -76,7 +76,13 @@ WORKLOADS = {
     "packing": {**ENV_KW, "machines": "random:n=1,caps=100/100,dur=5-5,demand=10-70",
                 "jobs": f"batch:n={N_JOBS}", "reward": "makespan"},
 }
-BC_TEACHER = {"deeprm": "sjf", "packing": "tetris"}  # default teacher per workload
+# packing_small: the same with demand 15-55%, about 3 jobs per round. Greedy
+# packing is furthest from optimal here (10 jobs: tetris misses the optimum in
+# 28% of episodes vs 2% for 10-70; 100 jobs: ~3 rounds above the lower bound),
+# so a learned policy has the most room to beat tetris.
+WORKLOADS["packing_small"] = {**WORKLOADS["packing"],
+                              "machines": "random:n=1,caps=100/100,dur=5-5,demand=15-55"}
+BC_TEACHER = {"deeprm": "sjf", "packing": "tetris", "packing_small": "tetris"}  # default teacher per workload
 
 # Seed ranges: training and evaluation never share a workload.
 EVAL_SEED_START = 10**12  # training uses seed·10⁶ + episode
@@ -447,11 +453,17 @@ class MCTS:
     def __init__(self, net: PointerNet, env_kw: dict, device="cpu", sims: int = 32, c_puct: float = 1.5,
                  gamma: float = 0.999, reward_scale: float = 10.0, dirichlet: float = 0.3,
                  noise_frac: float = 0.25, rng: np.random.Generator | None = None,
-                 trunc_penalty: float = 1.0, batch: int = 8):
+                 trunc_penalty: float = 1.0, batch: int = 8, rollout: str | None = None):
         """`env_kw`: the exact SchedEnv config of the episodes searched (required:
         the search replays them on its own engine). `batch`: leaves evaluated
         per network call (virtual loss spreads one batch over different
-        leaves); 1 = classic one-at-a-time search."""
+        leaves); 1 = classic one-at-a-time search.
+        `rollout`: a built-in policy (e.g. "tetris"). A new leaf is then valued
+        by playing that policy to the end of the episode (its real discounted
+        return) instead of by the value head; the network still gives the
+        priors. Every leaf's value is then an achievable return, so the search
+        is policy improvement over the rollout policy: useful when the value
+        head was trained on a different episode size."""
         if sims < 1:
             raise ValueError("MCTS needs sims >= 1")
         self.net, self.device = net, device
@@ -462,6 +474,20 @@ class MCTS:
         self.root_value = 0.0  # search value of the last root (a return), for bootstrapped targets
         self.rng = rng or np.random.default_rng(0)
         self.rp = Replayer(env_kw)
+        self.rollout = rollout
+
+    def _rollout(self) -> float:
+        """Scaled discounted return of playing `self.rollout` from the
+        current state of the search env to the end (moves the env)."""
+        env, g, disc, done = self.rp.env, 0.0, 1.0, False
+        while not done:
+            _, r, term, cut, _ = env.step(env.policy_action(self.rollout))
+            if cut and not term and self.trunc_penalty:
+                r += truncation_penalty(env, self.trunc_penalty)
+            g += disc * r / self.scale
+            disc *= self.gamma
+            done = term or cut
+        return g
 
     def _children(self, node: Node, p: np.ndarray, mask: np.ndarray) -> None:
         for a in np.flatnonzero(mask):
@@ -508,6 +534,7 @@ class MCTS:
             leaves: list[tuple[list[Node], Node]] = []    # to evaluate
             obs, masks, waiting = [], [], {}            # waiting: id(leaf) -> index in leaves
             later: list[tuple[list[Node], int]] = []    # paths ending at a leaf already in this batch
+            rvals: list[float] = []                     # rollout values of `leaves` (rollout mode)
             for _ in range(k):
                 self.rp.restore(seed, prefix)
                 node, path = root, [root]
@@ -528,10 +555,14 @@ class MCTS:
                     waiting[id(node)] = len(leaves)
                     leaves.append((path, node))
                     m = env.action_masks()
-                    obs.append(env._obs())
-                    masks.append(m)
+                    obs.append({key: np.array(v, copy=True) for key, v in env._obs().items()})
+                    masks.append(m.copy())
+                    if self.rollout:
+                        rvals.append(self._rollout())
             if leaves:
                 res = evaluate_batch(self.net, obs, masks, self.device)
+                if self.rollout:
+                    res = [(pl, rv) for (pl, _), rv in zip(res, rvals)]
                 for (path, leaf), (pl, v), m in zip(leaves, res, masks):
                     self._children(leaf, pl, m)
                     self._backup(path, v, mm)

@@ -34,6 +34,14 @@ each, demand 10-70% per resource, and the `makespan` reward (-1 per tick). No
 job is shorter than another, so sjf equals fifo and only packing matters.
 Report it next to the default scenario, not instead of it.
 
+`--workload packing_small` is the same with demand 15-55%, about 3 jobs per
+round. Greedy packing is furthest from optimal there (tetris misses the
+optimum in 28% of 10-job episodes), so it is the scenario where a learned
+policy can beat tetris. Train on 10 jobs and evaluate on 100 by tournament:
+
+    python paper/ppo.py --workload packing_small --jobs 10 --gamma 0.999 --out paper/out/ppo_small10.zip
+    python paper/evaluate.py --ppo paper/out/ppo_small10.zip --jobs 100 --policies tetris,best_fit,sjf
+
 MCTS restores states by replaying the episode's seed, so with Poisson arrivals
 its search sees the real future arrivals, which heuristics and PPO do not.
 In the packing scenario every job is known at tick 0, so this does not apply.
