@@ -82,7 +82,11 @@ WORKLOADS = {
 # so a learned policy has the most room to beat tetris.
 WORKLOADS["packing_small"] = {**WORKLOADS["packing"],
                               "machines": "random:n=1,caps=100/100,dur=5-5,demand=15-55"}
-BC_TEACHER = {"deeprm": "sjf", "packing": "tetris", "packing_small": "tetris"}  # default teacher per workload
+# packing_mixed: packing_small where half the jobs are short (1-4 ticks
+# instead of 5), so the order of jobs matters as well as the packing.
+WORKLOADS["packing_mixed"] = {**WORKLOADS["packing"],
+                              "machines": "random:n=1,caps=100/100,dur=5-5,short=1-4,short_prob=0.5,demand=15-55"}
+BC_TEACHER = {"deeprm": "sjf", "packing": "tetris", "packing_small": "tetris", "packing_mixed": "tetris"}  # default teacher per workload
 
 # Seed ranges: training and evaluation never share a workload.
 EVAL_SEED_START = 10**12  # training uses seed·10⁶ + episode
