@@ -336,3 +336,64 @@ def test_cut_off_episode_does_not_report_a_short_makespan(tmp_path):
     env = SchedEnv(**{**with_jobs(WORKLOADS["packing"], 4), "max_ticks": 30})
     m, _ = evaluate.run(env, 0, lambda e, o, s, p: e.action_space.n - 1, tmp_path / "t.jsonl")  # always wait
     assert m["truncated"] == 1 and m["unplaced"] == 4 and m["makespan"] == 30
+
+
+def test_completion_reward_return_is_minus_total_completion_time(tmp_path):
+    from evaluate import read_trace
+    from ptrmcts import WORKLOADS, with_jobs, with_reward
+    from sched_env import SchedEnv
+    for wl in ("packing_small", "deeprm"):
+        env = SchedEnv(**with_reward(with_jobs(WORKLOADS[wl], 12), "completion"))
+        assert env.reward == "neg_in_system"
+        for seed in range(3):
+            env.start_trace(str(tmp_path / "t.jsonl"))
+            env.reset(seed=seed)
+            ret, done = 0.0, False
+            while not done:
+                _, r, term, cut, _ = env.step(env.policy_action("tetris"))
+                ret += r
+                done = term or cut
+            env.stop_trace()
+            m, _ = read_trace(tmp_path / "t.jsonl")
+            assert m["unplaced"] == 0
+            assert ret == pytest.approx(-m["completion"] * 12)  # sum over jobs of (done tick - arrival)
+        env.close()
+    with pytest.raises(ValueError):
+        with_reward(WORKLOADS["packing"], "nope")
+
+
+def test_completion_cutoff_penalty_charges_age_plus_duration():
+    from ptrmcts import CUTOFF_CONST, WORKLOADS, truncation_penalty, with_jobs, with_reward
+    from sched_env import SchedEnv
+    env = SchedEnv(**{**with_reward(with_jobs(WORKLOADS["packing_small"], 4), "completion"), "max_ticks": 3})
+    env.reset(seed=0)
+    done = False
+    while not done:  # only wait: every job is still waiting at the cut
+        _, _, term, cut, _ = env.step(len(env.action_masks()) - 1)
+        done = term or cut
+    raw = env.raw()
+    v = raw["valid"]
+    want = -np.sum(raw["now"] - raw["arrival"][v] + raw["duration"][v] + CUTOFF_CONST)
+    assert v.sum() == 4 and truncation_penalty(env) == pytest.approx(want)
+    env.close()
+
+
+def test_pooled_encoder_keeps_size_and_permutation_equivariance():
+    import torch
+    from ptrmcts import GridEncoder, PointerNet
+    torch.manual_seed(0)
+    enc = GridEncoder(2, 20, 64, channels=64, conv_layers=2, pool=True)
+    assert enc.conv.in_channels == 3 * 64  # input + max pool + avg pool
+    x = torch.rand(3, 5, 40)
+    assert enc(x).shape == (3, 5, 64)
+    net = PointerNet(2, 20, channels=64, pool=True, mixer="deepsets", layers=2).eval()
+    old = PointerNet(2, 20)  # defaults unchanged: old checkpoints still load
+    assert old.grid.conv.in_channels == 1 and not old.grid.pool
+    J, M = 6, 2
+    jobs, mach = torch.rand(1, J, 43), torch.rand(1, M, 40)
+    valid, mask = torch.ones(1, J, dtype=torch.bool), torch.ones(1, J * M + 1, dtype=torch.bool)
+    perm = torch.randperm(J)
+    l1, v1 = net(jobs, mach, valid, mask)
+    l2, v2 = net(jobs[:, perm], mach, valid, mask)
+    assert torch.allclose(l1[0, :-1].reshape(J, M)[perm], l2[0, :-1].reshape(J, M), atol=1e-5)
+    assert torch.allclose(v1, v2, atol=1e-5)

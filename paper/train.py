@@ -32,7 +32,7 @@ import numpy as np
 import torch
 import torch.nn.functional as F
 
-from ptrmcts import (BC_TEACHER, WORKLOADS, MCTS, PointerNet, atomic_write, collate, env_config, evaluate_net, featurize, fingerprint,
+from ptrmcts import (BC_TEACHER, REWARDS, with_reward, WORKLOADS, MCTS, PointerNet, atomic_write, collate, env_config, evaluate_net, featurize, fingerprint,
                      train_seed_range, truncation_penalty, value_h, with_jobs)
 from sched_env import SchedEnv
 
@@ -218,6 +218,10 @@ def main():
     ap.add_argument("--mcts-batch", type=int, default=8, help="leaves per network call in MCTS (1 = unbatched)")
     ap.add_argument("--d-model", type=int, default=64)
     ap.add_argument("--layers", type=int, default=1, help="transformer encoder layers")
+    ap.add_argument("--channels", type=int, default=64, help="filters per conv layer of the grid encoder")
+    ap.add_argument("--no-pool", action="store_true", help="no 1x3 max/avg pools in the grid encoder")
+    ap.add_argument("--reward", choices=list(REWARDS), default=None,
+                    help="override the workload's reward; completion = minus the sum of (completion - arrival) over jobs")
     ap.add_argument("--workload", choices=list(WORKLOADS), default="deeprm",
                     help="deeprm: Poisson arrivals, slowdown reward; packing: equal-length jobs all at tick 0, makespan reward; packing_small: same, demand 15-55%%")
     ap.add_argument("--jobs", type=int, default=None, help="jobs per episode (= job slots)")
@@ -248,9 +252,9 @@ def main():
     rng = np.random.default_rng(args.seed)
     device = torch.device(args.device)
 
-    env_kw = with_jobs(env_config(args.psplib, args.workload), args.jobs)
+    env_kw = with_reward(with_jobs(env_config(args.psplib, args.workload), args.jobs), args.reward)
     env = SchedEnv(**env_kw)
-    net_kw = {"d": args.d_model, "layers": args.layers}
+    net_kw = {"d": args.d_model, "layers": args.layers, "channels": args.channels, "pool": not args.no_pool}
     net = PointerNet.for_env(env, **net_kw).to(device)
     opt = torch.optim.Adam(net.parameters(), lr=args.lr)
     buffer = collections.deque(maxlen=args.buffer)
@@ -319,6 +323,8 @@ def main():
                "policy_loss": pl, "value_loss": vl, "buffer": len(buffer)}
         if env.reward == "slowdown":  # only then is the return minus the total slowdown
             rec["slowdown_per_job"] = float(np.mean(slow))
+        elif env.reward == "neg_in_system":  # the return is minus the total completion time
+            rec["completion_per_job"] = float(np.mean(slow))
         keep = True
         if gate_seeds:
             score = greedy_score(env, net, gate_seeds, device, args.trunc_penalty)

@@ -39,7 +39,7 @@ import torch
 
 from tournament import tournament_action
 
-from ptrmcts import (WORKLOADS, EVAL_SEED_START, MCTS, PointerNet, act_greedy, atomic_write, fingerprint, with_jobs,
+from ptrmcts import (REWARDS, WORKLOADS, EVAL_SEED_START, with_reward, MCTS, PointerNet, act_greedy, atomic_write, fingerprint, with_jobs,
                      train_seed_range)
 from sched_env import SchedEnv
 
@@ -63,8 +63,10 @@ def read_trace(path: Path) -> tuple[dict, dict]:
             done = e
     sd = [(p["t"] - p["arrival"] + p["dur"]) / p["dur"] for p in places]
     wait = [p["t"] - p["arrival"] for p in places]
+    comp = [p["t"] - p["arrival"] + p["dur"] for p in places]
     m = {"slowdown": float(np.mean(sd)) if sd else float("nan"),
          "wait": float(np.mean(wait)) if wait else float("nan"),
+         "completion": float(np.mean(comp)) if comp else float("nan"),
          "makespan": done["makespan"] if done else None,
          "unplaced": sum(1 for v in work.values() if v[1] is not None) - len(places),  # admitted, never placed
          "rejected": sum(1 for v in work.values() if v[1] is None),
@@ -133,6 +135,8 @@ def main():
                     help="end (truncate) an episode after this many ticks; counted in the 'truncated' column")
     ap.add_argument("--workload", choices=list(WORKLOADS), default=None,
                     help="heuristics only (a model brings its own env). deeprm: Poisson arrivals, slowdown reward; packing: equal-length jobs all at tick 0, makespan reward; packing_small: same, demand 15-55%%")
+    ap.add_argument("--reward", choices=list(REWARDS), default=None,
+                    help="heuristics only: override the workload's reward (a model brings its own)")
     ap.add_argument("--jobs", type=int, default=None,
                     help="evaluate on this many jobs per episode; a PPO model trained on fewer job slots "
                          "picks actions by tournament (paper/tournament.py)")
@@ -141,8 +145,8 @@ def main():
     ap.add_argument("--out", default="paper/out/eval.json")
     args = ap.parse_args()
 
-    if args.workload and (args.checkpoint or args.ppo):
-        ap.error("--workload is for heuristics only: a model is evaluated on the env it was trained on")
+    if (args.workload or args.reward) and (args.checkpoint or args.ppo):
+        ap.error("--workload/--reward are for heuristics only: a model is evaluated on the env it was trained on")
 
     random.seed(0)
     np.random.seed(0)
@@ -170,7 +174,7 @@ def main():
             raise SystemExit(f"evaluation seeds {overlap[0]}.. were used in PPO training ({lo}..{hi - 1})")
         if ck and args.jobs is None and ppo_meta["env"] != ck["env"]:
             raise SystemExit("ptr checkpoint and PPO model were trained on different envs (pass --jobs)")
-    env_kw = with_jobs(ck["env"] if ck else ppo_meta["env"] if ppo_meta else WORKLOADS[args.workload or "deeprm"], args.jobs)
+    env_kw = with_jobs(ck["env"] if ck else ppo_meta["env"] if ppo_meta else with_reward(WORKLOADS[args.workload or "deeprm"], args.reward), args.jobs)
     # a policy that keeps choosing "wait" would otherwise never end the episode;
     # every job has arrived long before this, so the cap does not change the workload
     env_kw["max_ticks"] = env_kw.get("max_ticks") or args.max_ticks
@@ -223,13 +227,13 @@ def main():
                     h = [hashlib.sha256((tmp / f).read_bytes()).hexdigest() for f in (f"{k}.jsonl", "again.jsonl")]
                     if h[0] != h[1]:
                         checks["nondeterministic"].append(seed)
-            key = "makespan" if env.reward == "makespan" else "slowdown"
+            key = {"makespan": "makespan", "neg_in_system": "completion"}.get(env.reward, "slowdown")
             print(f"seed {seed} {key}: " + "  ".join(f"{n} {results[n][-1][key]:.2f}" for n in policies))
 
     print(f"\n{len(seeds)} seeds from {args.seed_start}; same workload for every policy: "
           f"{'yes' if not checks['workload_mismatch'] else 'NO ' + str(checks['workload_mismatch'])}; "
           f"engine deterministic: {'yes' if not checks['nondeterministic'] else 'NO ' + str(checks['nondeterministic'])}\n")
-    cols = ["slowdown", "wait", "makespan", "reward", "rejected", "unplaced", "truncated", "sec"]
+    cols = ["slowdown", "wait", "completion", "makespan", "reward", "rejected", "unplaced", "truncated", "sec"]
     print(f"{'policy':<14}" + "".join(f"{c:>18}" for c in cols))
     summary = {}
     for name, rows in results.items():
