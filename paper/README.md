@@ -66,6 +66,35 @@ A transformer encoder and a glimpse produce a context vector q. As in a pointer 
 
 Illegal actions are masked out. The action order matches `SchedEnv`.
 
+Network as PPO uses it by default (`ppo.py`). ptr (`train.py`) differs: no
+extra 1x3 convolutions, one transformer layer instead of DeepSets, and an
+attention glimpse instead of mean + max pooling for q.
+
+```mermaid
+flowchart TD
+    J["Jobs (N)<br/>2x20 demand grid + wait, age, valid"] --> E
+    M["Machines (M)<br/>2x20 free-capacity grid"] --> E
+    subgraph E["Shared grid encoder (same weights for jobs and machines)"]
+        direction LR
+        C1["3x Conv 1x3<br/>64 ch, ReLU"] --> P["Max pool + avg pool<br/>1x3, padding 1<br/>stacked with input: 192 ch"]
+        P --> C2["Conv 1x20<br/>whole time row, 64 ch"]
+        C2 --> L["MLP<br/>128 -> 64 -> 64"]
+    end
+    E --> T["Token layer + type embedding<br/>(adds wait, age, valid for jobs)"]
+    T --> D["2x DeepSets block<br/>each item + mean of all items"]
+    D --> H["Job / machine vectors (64 each)"]
+    D --> Q["State summary q<br/>mean + max over items"]
+    H --> PS["Pair scores<br/>W3 job . W4 machine + job score"]
+    Q --> PS
+    Q --> W["Wait score"]
+    Q --> V["Value (critic)"]
+    PS --> S["Mask illegal + softmax<br/>probabilities over J*M + 1 actions"]
+    W --> S
+```
+
+Options: `--channels` (default 64), `--no-pool`, `--conv-layers` (ppo.py),
+`--layers`, `--mixer`. Old checkpoints keep their own settings.
+
 ## Search
 
 MCTS is PUCT in the AlphaZero style:
