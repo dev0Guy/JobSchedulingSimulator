@@ -34,6 +34,12 @@ each, demand 10-70% per resource, and the `makespan` reward (-1 per tick). No
 job is shorter than another, so sjf equals fifo and only packing matters.
 Report it next to the default scenario, not instead of it.
 
+`--reward completion` (train.py, ppo.py; evaluate.py for heuristics alone)
+replaces the workload's reward with -(jobs waiting + running) per tick: the
+return is minus the total completion time (done tick - arrival tick).
+The grid encoder now has 64 channels and 1x3 max/avg pools by default
+(`--channels`, `--no-pool`); old checkpoints keep their own settings.
+
 `--workload packing_small` is the same with demand 15-55%, about 3 jobs per
 round. Greedy packing is furthest from optimal there (tetris misses the
 optimum in 28% of 10-job episodes), so it is the scenario where a learned

@@ -128,6 +128,21 @@ def env_config(psplib: str | None = None, workload: str = "deeprm") -> dict:
     return {**ENV_KW, "machines": f"psplib:path={path},n=1", "n_res": 4}
 
 
+# Reward names accepted by --reward, mapped to the engine's reward kinds.
+# completion: -(jobs waiting + running) per tick, so an episode's return is
+# minus the sum over jobs of (completion tick - arrival tick).
+REWARDS = {"completion": "neg_in_system", "makespan": "makespan", "slowdown": "slowdown"}
+
+
+def with_reward(env_kw: dict, reward: str | None) -> dict:
+    """env_kw with its reward replaced (unchanged if reward is None)."""
+    if reward is None:
+        return dict(env_kw)
+    if reward not in REWARDS:
+        raise ValueError(f"unknown reward {reward!r} (choose from {sorted(REWARDS)})")
+    return {**env_kw, "reward": REWARDS[reward]}
+
+
 def with_jobs(env_kw: dict, n: int | None) -> dict:
     """env_kw with n jobs per episode and n job slots (unchanged if n is None)."""
     if n is None:
@@ -180,9 +195,14 @@ class GridEncoder(nn.Module):
 
     conv_layers > 0 first stacks that many 1x3 convolutions along time (same
     padding, ReLU), so local patterns (a demand step, a free gap) are found
-    before the full-row filter."""
+    before the full-row filter.
 
-    def __init__(self, n_res: int, n_ticks: int, d: int, channels: int = 32, conv_layers: int = 0):
+    pool: the full-row filter also sees a 1x3 max pool and a 1x3 average pool
+    of its input (stride 1, padding 1, so the time length stays n_ticks),
+    stacked as extra channels next to the input itself."""
+
+    def __init__(self, n_res: int, n_ticks: int, d: int, channels: int = 32, conv_layers: int = 0,
+                 pool: bool = False):
         super().__init__()
         self.n_res, self.n_ticks = n_res, n_ticks
         pre, c_in = [], 1
@@ -190,13 +210,21 @@ class GridEncoder(nn.Module):
             pre += [nn.Conv2d(c_in, channels, kernel_size=(1, 3), padding=(0, 1)), nn.ReLU()]
             c_in = channels
         self.pre = nn.Sequential(*pre)  # empty: old checkpoints load unchanged
+        self.pool = pool
+        if pool:
+            self.maxp = nn.MaxPool2d((1, 3), stride=1, padding=(0, 1))
+            self.avgp = nn.AvgPool2d((1, 3), stride=1, padding=(0, 1))
+            c_in *= 3
         self.conv = nn.Conv2d(c_in, channels, kernel_size=(1, n_ticks))
         self.mlp = nn.Sequential(nn.Linear(n_res * channels, d), nn.ReLU(), nn.Linear(d, d))
 
     def forward(self, grid):  # (B, N, n_res*n_ticks) -> (B, N, d)
         B, N, _ = grid.shape
         x = grid.reshape(B * N, 1, self.n_res, self.n_ticks)
-        x = torch.relu(self.conv(self.pre(x)))  # (B*N, C, n_res, 1)
+        x = self.pre(x)
+        if self.pool:  # (B*N, 3C, n_res, n_ticks)
+            x = torch.cat([x, self.maxp(x), self.avgp(x)], 1)
+        x = torch.relu(self.conv(x))  # (B*N, C, n_res, 1)
         return self.mlp(x.flatten(1)).reshape(B, N, -1)
 
 
@@ -227,10 +255,12 @@ def masked_pool(h, keep):
 
 class PointerNet(nn.Module):
     def __init__(self, n_res: int, n_ticks: int, d: int = 64, heads: int = 4, layers: int = 1,
-                 channels: int = 32, mixer: str = "transformer", conv_layers: int = 0):
+                 channels: int = 32, mixer: str = "transformer", conv_layers: int = 0, pool: bool = False):
         """mixer: "transformer" (attention between jobs and machines, then an
         attention glimpse) or "deepsets" (DeepSetsBlock x layers, then mean+max
-        pooling for q). conv_layers: extra 1x3 convs in the grid encoder."""
+        pooling for q). conv_layers: extra 1x3 convs in the grid encoder.
+        channels: filters per conv layer. pool: 1x3 max/avg pools next to
+        the grid encoder's full-row filter (see GridEncoder)."""
         super().__init__()
         if mixer not in ("transformer", "deepsets"):
             raise ValueError(f"unknown mixer {mixer!r}")
@@ -239,7 +269,7 @@ class PointerNet(nn.Module):
         # jobs and machines share the grid encoder and the token projection;
         # a job's token also sees its JOB_EXTRA scalars (zeros for machines),
         # and the type embedding tells the two apart
-        self.grid = GridEncoder(n_res, n_ticks, d, channels, conv_layers)
+        self.grid = GridEncoder(n_res, n_ticks, d, channels, conv_layers, pool)
         self.token = nn.Linear(d + JOB_EXTRA, d)  # merges the scalars in; one layer is enough
         self.type_emb = nn.Parameter(torch.zeros(2, d))  # job / machine
         if mixer == "transformer":
@@ -410,6 +440,9 @@ def truncation_penalty(env, mult: float = 1.0) -> float:
     dur = np.maximum(raw["duration"][raw["valid"]].astype(np.float64), 1.0)
     if env.reward == "makespan":
         return -mult * float(np.sum(dur + CUTOFF_CONST))
+    if env.reward == "neg_in_system":  # completion time: placed at the cut, done dur later
+        age = raw["now"] - raw["arrival"][raw["valid"]].astype(np.float64)
+        return -mult * float(np.sum(age + dur + CUTOFF_CONST))
     return -mult * float(np.sum((raw["now"] + dur) / dur + CUTOFF_CONST))
 
 

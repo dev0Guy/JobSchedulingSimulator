@@ -29,7 +29,7 @@ import torch
 from sb3_contrib.common.maskable.distributions import MaskableCategoricalDistribution
 from sb3_contrib.common.maskable.policies import MaskableActorCriticPolicy
 
-from ptrmcts import TRAIN_SEED_BLOCK, WORKLOADS, PointerNet, env_config, with_jobs, train_seed_range, truncation_penalty
+from ptrmcts import REWARDS, TRAIN_SEED_BLOCK, WORKLOADS, with_reward, PointerNet, env_config, with_jobs, train_seed_range, truncation_penalty
 from sched_env import SchedEnv
 
 
@@ -132,6 +132,10 @@ def main():
     ap.add_argument("--mixer", choices=["deepsets", "transformer"], default="deepsets",
                     help="how jobs/machines see each other; pointer heads are the same either way")
     ap.add_argument("--conv-layers", type=int, default=3, help="extra 1x3 conv layers in the grid encoder")
+    ap.add_argument("--channels", type=int, default=64, help="filters per conv layer of the grid encoder")
+    ap.add_argument("--no-pool", action="store_true", help="no 1x3 max/avg pools in the grid encoder")
+    ap.add_argument("--reward", choices=list(REWARDS), default=None,
+                    help="override the workload's reward; completion = minus the sum of (completion - arrival) over jobs")
     ap.add_argument("--net", default="256,256", help="--policy mlp: hidden sizes")
     ap.add_argument("--reward-scale", type=float, default=10.0)
     ap.add_argument("--trunc-penalty", type=float, default=1.0)
@@ -148,7 +152,7 @@ def main():
     from sb3_contrib import MaskablePPO
     from stable_baselines3.common.vec_env import DummyVecEnv, VecNormalize
 
-    env_kw = with_jobs(env_config(args.psplib, args.workload), args.jobs)
+    env_kw = with_reward(with_jobs(env_config(args.psplib, args.workload), args.jobs), args.reward)
     seeds = train_seed_range(args.seed, TRAIN_SEED_BLOCK)
     venv = DummyVecEnv([
         (lambda i=i: TrainEnv(env_kw, seeds, i, args.envs, args.reward_scale, args.trunc_penalty))
@@ -158,7 +162,8 @@ def main():
     if args.policy == "ptr":
         import ppo  # pickle the class as ppo.PtrPolicy, not __main__.PtrPolicy, so evaluate.py can load it
         policy, pkw = ppo.PtrPolicy, {"ptr_kw": {"d": args.d_model, "layers": args.layers,
-                                                "mixer": args.mixer, "conv_layers": args.conv_layers}}
+                                                "mixer": args.mixer, "conv_layers": args.conv_layers,
+                                                "channels": args.channels, "pool": not args.no_pool}}
     else:
         hidden = [int(x) for x in args.net.split(",") if x]
         policy, pkw = "MultiInputPolicy", {"net_arch": {"pi": hidden, "vf": hidden}}
