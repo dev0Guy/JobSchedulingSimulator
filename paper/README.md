@@ -48,6 +48,11 @@ policy can beat tetris. Train on 10 jobs and evaluate on 100 by tournament:
     python paper/ppo.py --workload packing_small --jobs 10 --gamma 0.999 --out paper/out/ppo_small10.zip
     python paper/evaluate.py --ppo paper/out/ppo_small10.zip --jobs 100 --policies tetris,best_fit,sjf
 
+`--workload packing_mixed` is packing_small where each job is short (1-4
+ticks, uniform) with probability 0.5 and 5 ticks otherwise
+(`random:...,short=1-4,short_prob=0.5`). Job order now matters too: with
+`--reward completion` sjf beats tetris (14.4 vs 20.8 ticks per job, 20 jobs).
+
 MCTS restores states by replaying the episode's seed, so with Poisson arrivals
 its search sees the real future arrivals, which heuristics and PPO do not.
 In the packing scenario every job is known at tick 0, so this does not apply.

@@ -134,7 +134,7 @@ def main():
     ap.add_argument("--max-ticks", type=int, default=2000,
                     help="end (truncate) an episode after this many ticks; counted in the 'truncated' column")
     ap.add_argument("--workload", choices=list(WORKLOADS), default=None,
-                    help="heuristics only (a model brings its own env). deeprm: Poisson arrivals, slowdown reward; packing: equal-length jobs all at tick 0, makespan reward; packing_small: same, demand 15-55%%")
+                    help="heuristics only (a model brings its own env). deeprm: Poisson arrivals, slowdown reward; packing: equal-length jobs all at tick 0, makespan reward; packing_small: same, demand 15-55%%; packing_mixed: packing_small with half the jobs 1-4 ticks")
     ap.add_argument("--reward", choices=list(REWARDS), default=None,
                     help="heuristics only: override the workload's reward (a model brings its own)")
     ap.add_argument("--jobs", type=int, default=None,

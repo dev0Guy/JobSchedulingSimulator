@@ -281,6 +281,23 @@ def test_packing_small_is_packing_with_smaller_demand():
         assert len(d) == 50 and d.min() >= 15 - 1e-3 and d.max() <= 55 + 1e-3
 
 
+def test_packing_mixed_has_half_short_jobs():
+    from ptrmcts import WORKLOADS, with_jobs
+    from sched_env import SchedEnv
+    env = SchedEnv(**with_jobs(WORKLOADS["packing_mixed"], 50))
+    durs = []
+    for seed in range(10):
+        obs, _ = env.reset(seed=seed)
+        g = obs["jobs"][obs["valid"] > 0]  # (jobs, res, ticks)
+        d = (g.max(axis=1) > 0).sum(axis=1)
+        dem = g[:, :, 0] * 100
+        assert dem.min() >= 15 - 1e-3 and dem.max() <= 55 + 1e-3
+        durs.extend(d.tolist())
+    assert set(durs) <= {1, 2, 3, 4, 5}
+    frac_short = sum(x < 5 for x in durs) / len(durs)
+    assert 0.4 < frac_short < 0.6
+
+
 def test_packing_workload_return_is_minus_makespan():
     from ptrmcts import WORKLOADS, with_jobs
     from sched_env import SchedEnv

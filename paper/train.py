@@ -223,7 +223,7 @@ def main():
     ap.add_argument("--reward", choices=list(REWARDS), default=None,
                     help="override the workload's reward; completion = minus the sum of (completion - arrival) over jobs")
     ap.add_argument("--workload", choices=list(WORKLOADS), default="deeprm",
-                    help="deeprm: Poisson arrivals, slowdown reward; packing: equal-length jobs all at tick 0, makespan reward; packing_small: same, demand 15-55%%")
+                    help="deeprm: Poisson arrivals, slowdown reward; packing: equal-length jobs all at tick 0, makespan reward; packing_small: same, demand 15-55%%; packing_mixed: packing_small with half the jobs 1-4 ticks")
     ap.add_argument("--jobs", type=int, default=None, help="jobs per episode (= job slots)")
     ap.add_argument("--psplib", default=None,
                     help="take job profiles from PSPLIB instances (.sm file or directory) instead of DeepRM")
