@@ -53,6 +53,12 @@ ticks, uniform) with probability 0.5 and 5 ticks otherwise
 (`random:...,short=1-4,short_prob=0.5`). Job order now matters too: with
 `--reward completion` sjf beats tetris (14.4 vs 20.8 ticks per job, 20 jobs).
 
+`ppo.py --jobs 100 --jobs-min 20` keeps 100 job slots but draws each
+episode's job count uniformly in 20..100 (`batch:n=20-100`, seeded, batch
+workloads only), so the model also sees partly empty queues. That is what
+the tournament feeds it above `--jobs`: a model trained on exactly 100 jobs
+lost to sjf on 140-300 jobs, while it beat sjf on 100.
+
 MCTS restores states by replaying the episode's seed, so with Poisson arrivals
 its search sees the real future arrivals, which heuristics and PPO do not.
 In the packing scenario every job is known at tick 0, so this does not apply.

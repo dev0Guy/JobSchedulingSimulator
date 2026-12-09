@@ -147,13 +147,20 @@ def with_reward(env_kw: dict, reward: str | None) -> dict:
     return {**env_kw, "reward": REWARDS[reward]}
 
 
-def with_jobs(env_kw: dict, n: int | None) -> dict:
-    """env_kw with n jobs per episode and n job slots (unchanged if n is None)."""
+def with_jobs(env_kw: dict, n: int | None, n_min: int | None = None) -> dict:
+    """env_kw with n jobs per episode and n job slots (unchanged if n is None).
+    n_min: each episode draws its job count uniformly in n_min..n (batch arrivals only)."""
     if n is None:
+        if n_min is not None:
+            raise ValueError("--jobs-min needs --jobs")
         return dict(env_kw)
     kind, _, params = env_kw["jobs"].partition(":")
     kv = dict(p.split("=") for p in params.split(",") if p)
     kv["n"] = str(n)
+    if n_min is not None:
+        if kind != "batch" or not 1 <= n_min <= n:
+            raise ValueError(f"--jobs-min needs batch arrivals and 1 <= jobs-min <= jobs (got {kind}, {n_min}, {n})")
+        kv["n"] = f"{n_min}-{n}"
     return {**env_kw, "jobs": f"{kind}:" + ",".join(f"{k}={v}" for k, v in kv.items()), "max_jobs": n}
 
 
