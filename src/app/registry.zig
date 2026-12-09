@@ -180,7 +180,9 @@ pub fn arrivals(arena: std.mem.Allocator, s: Spec) !ports.ArrivalSource {
     if (std.mem.eql(u8, s.name, "batch")) {
         try s.only(&.{"n"});
         const p = try arena.create(A.arrivals.Poisson);
-        p.* = .{ .total = try s.int(usize, "n", 200), .rate = 0 };
+        const n = try s.range(usize, "n", 200, 200);
+        if (n[0] == 0) return cli.fail("--jobs batch: n must be >= 1", .{});
+        p.* = .{ .total = n[1], .rate = 0, .total_min = if (n[0] < n[1]) n[0] else 0, .total_max = n[1] };
         return .init(p);
     }
     return cli.fail("--jobs: unknown arrival source '{s}' (see --list)", .{s.name});
@@ -350,7 +352,7 @@ pub const list_text =
     \\  pareto       n=500  rate=1.0  alpha=1.5             heavy-tailed gaps (infinite variance if alpha <= 2)
     \\  selfsimilar  n=500  rate=1.0  sources=8  alpha=1.4  period=50
     \\               Pareto ON/OFF sources, long-range dependent, Hurst H = (3 - alpha)/2
-    \\  batch        n=200                                 all jobs at tick 0
+    \\  batch        n=200                                 all jobs at tick 0 (n=lo-hi: random count per episode)
     \\
     \\Policies (--policy):
     \\  fifo         oldest job that fits now (backfill)

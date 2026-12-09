@@ -298,6 +298,29 @@ def test_packing_mixed_has_half_short_jobs():
     assert 0.4 < frac_short < 0.6
 
 
+def test_jobs_min_gives_random_job_count_per_episode():
+    from ptrmcts import WORKLOADS, with_jobs
+    from sched_env import SchedEnv
+    kw = with_jobs(WORKLOADS["packing_mixed"], 100, 20)
+    assert kw["max_jobs"] == 100 and kw["jobs"] == "batch:n=20-100"
+    env = SchedEnv(**kw)
+    counts = []
+    for seed in range(40):
+        obs, _ = env.reset(seed=seed)
+        counts.append(int(obs["valid"].sum()))
+        obs2, _ = env.reset(seed=seed)
+        assert int(obs2["valid"].sum()) == counts[-1]
+    assert min(counts) >= 20 and max(counts) <= 100 and len(set(counts)) > 10
+    # the fixed-count env sees the same first jobs for the same seed
+    fixed = SchedEnv(**with_jobs(WORKLOADS["packing_mixed"], 100))
+    obs, _ = env.reset(seed=3)
+    full, _ = fixed.reset(seed=3)
+    k = int(obs["valid"].sum())
+    assert np.array_equal(obs["jobs"][:k], full["jobs"][:k])
+    with pytest.raises(ValueError):
+        with_jobs(WORKLOADS["deeprm"], 20, 10)
+
+
 def test_packing_workload_return_is_minus_makespan():
     from ptrmcts import WORKLOADS, with_jobs
     from sched_env import SchedEnv
