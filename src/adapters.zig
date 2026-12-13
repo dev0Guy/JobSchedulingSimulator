@@ -8,6 +8,8 @@ pub const policies = struct {
     pub const Tetris = @import("adapters/policies/tetris.zig").Tetris;
     pub const TetrisSrpt = @import("adapters/policies/tetris.zig").TetrisSrpt;
     pub const Packer = @import("adapters/policies/packer.zig").Packer;
+    pub const AreaFirst = @import("adapters/policies/sjf_pack.zig").AreaFirst;
+    pub const SjfTetris = @import("adapters/policies/sjf_pack.zig").SjfTetris;
 };
 
 pub const arrivals = struct {
