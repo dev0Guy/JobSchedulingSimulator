@@ -268,6 +268,8 @@ pub const policy_types = .{
     A.policies.Tetris,
     A.policies.TetrisSrpt,
     A.policies.Packer,
+    A.policies.AreaFirst,
+    A.policies.SjfTetris,
 };
 
 pub fn hasPolicy(name: []const u8) bool {
@@ -358,6 +360,8 @@ pub const list_text =
     \\  fifo         oldest job that fits now (backfill)
     \\  fifo_strict  only the oldest job; wait if it does not fit
     \\  sjf          shortest job that fits now
+    \\  area_first   smallest duration x demand that fits now (completion time on packing)
+    \\  sjf_tetris   sjf, ties in duration broken by tetris alignment
     \\  best_fit     (job, machine) pair leaving least free capacity
     \\  random       random legal placement
     \\  tetris       (job, machine) pair whose demand best aligns with free capacity over time

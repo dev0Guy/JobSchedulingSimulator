@@ -323,6 +323,50 @@ test "scenario: SJF orders by duration, FIFO by arrival" {
     try testing.expectEqual(sa.makespan, sb.makespan);
 }
 
+test "scenario: area_first orders by duration x demand, not duration" {
+    // cap 10. job0 dur 1 demand 10 (area 10), job1 dur 3 demand 2 (area 6).
+    // area_first: job1 [0,3), job0 must wait for room → [3,4).
+    // sjf would start job0 first.
+    const jobs = [_]JobSpec{
+        .{ .dur = 1, .demand = &.{10} },
+        .{ .dur = 3, .demand = &.{2} },
+    };
+    var a = Sim{ .script = .{ .caps = &.{10}, .n_res = 1, .jobs = &jobs } };
+    try a.start(cfg1(1, 8));
+    defer a.deinit();
+    var p = A.policies.AreaFirst{};
+    _ = try a.eng.run(&p, 1000);
+    try testing.expectEqual(@as(?i64, 0), a.rec.tickOf(1));
+    try testing.expectEqual(@as(?i64, 3), a.rec.tickOf(0));
+}
+
+test "scenario: sjf_tetris breaks duration ties by alignment" {
+    // cap 10, all dur 2, demands 3, 6, 4.
+    // sjf (oldest first): job0 (3) + job1 (6) = 9; job2 waits → t2.
+    // sjf_tetris: job1 (6, best aligned), then free 4: job2 (4·4) beats
+    // job0 (3·4) → 10 used; job0 waits → t2.
+    const jobs = [_]JobSpec{
+        .{ .dur = 2, .demand = &.{3} },
+        .{ .dur = 2, .demand = &.{6} },
+        .{ .dur = 2, .demand = &.{4} },
+    };
+    var a = Sim{ .script = .{ .caps = &.{10}, .n_res = 1, .jobs = &jobs } };
+    try a.start(cfg1(1, 8));
+    defer a.deinit();
+    var p = A.policies.SjfTetris{};
+    _ = try a.eng.run(&p, 1000);
+    try testing.expectEqual(@as(?i64, 0), a.rec.tickOf(1));
+    try testing.expectEqual(@as(?i64, 0), a.rec.tickOf(2));
+    try testing.expectEqual(@as(?i64, 2), a.rec.tickOf(0));
+
+    var b = Sim{ .script = .{ .caps = &.{10}, .n_res = 1, .jobs = &jobs } };
+    try b.start(cfg1(1, 8));
+    defer b.deinit();
+    var sjf = A.policies.ShortestFirst{};
+    _ = try b.eng.run(&sjf, 1000);
+    try testing.expectEqual(@as(?i64, 2), b.rec.tickOf(2));
+}
+
 test "scenario: best_fit packs the tighter machine, FIFO takes the first" {
     // machines cap 10 and 5; job demand 5 → leaves 0.5 vs 0.0 normalized.
     const jobs = [_]JobSpec{.{ .dur = 1, .demand = &.{5} }};
