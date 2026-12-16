@@ -18,7 +18,7 @@ pub const BestFit = struct {
     }
 
     /// Negated free capacity left after placing (higher = tighter).
-    fn score(_: void, st: *const model.State, s: usize, m: usize) f32 {
+    pub fn score(_: void, st: *const model.State, s: usize, m: usize) f32 {
         const mach = st.machines.get(m);
         const job = st.jobs.get(s);
         var left: f32 = 0;

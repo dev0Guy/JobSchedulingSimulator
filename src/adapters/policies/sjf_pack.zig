@@ -7,10 +7,12 @@
 //!   sjf_tetris : shortest job that fits now; ties in duration are broken by
 //!                Tetris alignment (most aligned with free capacity), then
 //!                oldest. Picks the machine with the best alignment.
+//!   sjf_best_fit : the same with best_fit's score (least capacity left now).
 const std = @import("std");
 const model = @import("../../model.zig");
 const rules = @import("../../engine.zig").rules;
 const alignment = @import("tetris.zig").alignment;
+const BestFit = @import("best_fit.zig").BestFit;
 
 fn area(st: *const model.State, s: usize) u64 {
     const j = st.jobs;
@@ -48,33 +50,39 @@ pub const AreaFirst = struct {
     }
 };
 
-pub const SjfTetris = struct {
-    pub const name = "sjf_tetris";
+pub const SjfTetris = SjfTieBreak("sjf_tetris", alignment);
+pub const SjfBestFit = SjfTieBreak("sjf_best_fit", BestFit.score);
 
-    pub fn decide(self: *SjfTetris, st: *const model.State) model.Action {
-        _ = self;
-        const j = st.jobs;
-        var best: ?usize = null;
-        var best_m: usize = 0;
-        var best_al: f32 = 0;
-        var it = j.iter();
-        while (it.next()) |s| {
-            if (best) |b| if (j.duration[s] > j.duration[b]) continue;
-            for (0..st.machines.n) |m| {
-                if (!rules.fitsNow(st, s, m)) continue;
-                const al = alignment({}, st, s, m);
-                if (best) |b| {
-                    if (j.duration[s] == j.duration[b]) {
-                        if (al < best_al) continue;
-                        if (al == best_al and (s == b or j.arrival[s] >= j.arrival[b])) continue;
-                    }
+/// Shortest job that fits now; equal durations: highest score, then oldest.
+fn SjfTieBreak(
+    comptime policy_name: []const u8,
+    comptime score: fn (void, *const model.State, usize, usize) f32,
+) type {
+    return struct {
+        pub const name = policy_name;
+
+        pub fn decide(_: *@This(), st: *const model.State) model.Action {
+            const j = st.jobs;
+            var best: ?usize = null;
+            var best_m: usize = 0;
+            var best_score: f32 = 0;
+            var it = j.iter();
+            while (it.next()) |s| {
+                if (best) |b| if (j.duration[s] > j.duration[b]) continue;
+                for (0..st.machines.n) |m| {
+                    if (!rules.fitsNow(st, s, m)) continue;
+                    const sc = score({}, st, s, m);
+                    if (best) |b| if (j.duration[s] == j.duration[b]) {
+                        if (sc < best_score) continue;
+                        if (sc == best_score and (s == b or j.arrival[s] >= j.arrival[b])) continue;
+                    };
+                    best = s;
+                    best_m = m;
+                    best_score = sc;
                 }
-                best = s;
-                best_m = m;
-                best_al = al;
             }
+            const s = best orelse return .wait;
+            return .{ .place = .{ .slot = @intCast(s), .machine = @intCast(best_m) } };
         }
-        const s = best orelse return .wait;
-        return .{ .place = .{ .slot = @intCast(s), .machine = @intCast(best_m) } };
-    }
-};
+    };
+}

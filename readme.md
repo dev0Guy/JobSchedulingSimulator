@@ -103,6 +103,7 @@ docs/            guide, python, architecture, data-layout
 ## Documentation
 
 - [docs/guide.md](docs/guide.md) — model, command line, metrics, writing policies and adapters
+- [docs/heuristics.md](docs/heuristics.md) — how each heuristic decides, with several machines and resources
 - [docs/python.md](docs/python.md) — Python binding, Gymnasium env, Stable-Baselines3
 - [docs/architecture.md](docs/architecture.md) — layers, ports, step semantics
 - [docs/data-layout.md](docs/data-layout.md) — grids, padding, SIMD

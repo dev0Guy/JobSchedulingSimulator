@@ -367,6 +367,24 @@ test "scenario: sjf_tetris breaks duration ties by alignment" {
     try testing.expectEqual(@as(?i64, 2), b.rec.tickOf(2));
 }
 
+test "scenario: sjf_best_fit is shortest first, then tightest fit" {
+    // cap 10. job0 dur 3 demand 9; jobs 1-3 dur 2, demands 3, 6, 4.
+    // job0 fits tightest but is longer. Among the rest: job2 (leaves 4), then
+    // job3 (leaves 0); at t2 job1 (dur 2) goes before job0, which waits → t4.
+    const jobs = [_]JobSpec{
+        .{ .dur = 3, .demand = &.{9} },
+        .{ .dur = 2, .demand = &.{3} },
+        .{ .dur = 2, .demand = &.{6} },
+        .{ .dur = 2, .demand = &.{4} },
+    };
+    var a = Sim{ .script = .{ .caps = &.{10}, .n_res = 1, .jobs = &jobs } };
+    try a.start(cfg1(1, 8));
+    defer a.deinit();
+    var p = A.policies.SjfBestFit{};
+    _ = try a.eng.run(&p, 1000);
+    for ([_]i64{ 4, 2, 0, 0 }, 0..) |t, id| try testing.expectEqual(@as(?i64, t), a.rec.tickOf(@intCast(id)));
+}
+
 test "scenario: best_fit packs the tighter machine, FIFO takes the first" {
     // machines cap 10 and 5; job demand 5 → leaves 0.5 vs 0.0 normalized.
     const jobs = [_]JobSpec{.{ .dur = 1, .demand = &.{5} }};
@@ -1069,4 +1087,38 @@ test "scenario: a job rejected for a full pool still draws its profile" {
     try testing.expectEqual(@as(Elem, 4), eng.jobs.get(0).row(0)[0]);
     try testing.expectEqual(@as(usize, 2), rec.rejected.items.len);
     for (rec.rejected.items) |r| try testing.expectEqual(sched.model.RejectReason.pool_full, r);
+}
+
+test "scenario: first placement of every heuristic (docs/heuristics.md)" {
+    // Machines 100/100 and 60/80, both empty; jobs A, B, C, D = 0..3.
+    // The scores are worked out in docs/heuristics.md.
+    const jobs = [_]JobSpec{
+        .{ .dur = 4, .demand = &.{ 50, 20 } },
+        .{ .dur = 2, .demand = &.{ 20, 30 } },
+        .{ .dur = 2, .demand = &.{ 45, 60 } },
+        .{ .dur = 6, .demand = &.{ 30, 70 } },
+    };
+    var sim = Sim{ .script = .{ .caps = &.{ 100, 100, 60, 80 }, .n_res = 2, .jobs = &jobs } };
+    try sim.start(cfg1(2, 8));
+    defer sim.deinit();
+    const P = A.policies;
+    const st = sim.eng.state();
+    inline for (.{
+        .{ P.FifoBackfill, 0, 0 },
+        .{ P.FifoStrict, 0, 0 },
+        .{ P.ShortestFirst, 1, 0 },
+        .{ P.AreaFirst, 1, 0 },
+        .{ P.BestFit, 2, 1 },
+        .{ P.Tetris, 3, 1 },
+        .{ P.TetrisSrpt, 2, 1 },
+        .{ P.Packer, 2, 0 },
+        .{ P.SjfTetris, 2, 1 },
+        .{ P.SjfBestFit, 2, 1 },
+    }) |c| {
+        var p = c[0]{};
+        defer sched.ports.policy.deinitIfAny(c[0], &p);
+        const act = p.decide(&st);
+        try testing.expectEqual(sim.slotOf(c[1]), act.place.slot);
+        try testing.expectEqual(@as(u32, c[2]), act.place.machine);
+    }
 }
