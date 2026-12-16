@@ -323,6 +323,68 @@ test "scenario: SJF orders by duration, FIFO by arrival" {
     try testing.expectEqual(sa.makespan, sb.makespan);
 }
 
+test "scenario: area_first orders by duration x demand, not duration" {
+    // cap 10. job0 dur 1 demand 10 (area 10), job1 dur 3 demand 2 (area 6).
+    // area_first: job1 [0,3), job0 must wait for room → [3,4).
+    // sjf would start job0 first.
+    const jobs = [_]JobSpec{
+        .{ .dur = 1, .demand = &.{10} },
+        .{ .dur = 3, .demand = &.{2} },
+    };
+    var a = Sim{ .script = .{ .caps = &.{10}, .n_res = 1, .jobs = &jobs } };
+    try a.start(cfg1(1, 8));
+    defer a.deinit();
+    var p = A.policies.AreaFirst{};
+    _ = try a.eng.run(&p, 1000);
+    try testing.expectEqual(@as(?i64, 0), a.rec.tickOf(1));
+    try testing.expectEqual(@as(?i64, 3), a.rec.tickOf(0));
+}
+
+test "scenario: sjf_tetris breaks duration ties by alignment" {
+    // cap 10, all dur 2, demands 3, 6, 4.
+    // sjf (oldest first): job0 (3) + job1 (6) = 9; job2 waits → t2.
+    // sjf_tetris: job1 (6, best aligned), then free 4: job2 (4·4) beats
+    // job0 (3·4) → 10 used; job0 waits → t2.
+    const jobs = [_]JobSpec{
+        .{ .dur = 2, .demand = &.{3} },
+        .{ .dur = 2, .demand = &.{6} },
+        .{ .dur = 2, .demand = &.{4} },
+    };
+    var a = Sim{ .script = .{ .caps = &.{10}, .n_res = 1, .jobs = &jobs } };
+    try a.start(cfg1(1, 8));
+    defer a.deinit();
+    var p = A.policies.SjfTetris{};
+    _ = try a.eng.run(&p, 1000);
+    try testing.expectEqual(@as(?i64, 0), a.rec.tickOf(1));
+    try testing.expectEqual(@as(?i64, 0), a.rec.tickOf(2));
+    try testing.expectEqual(@as(?i64, 2), a.rec.tickOf(0));
+
+    var b = Sim{ .script = .{ .caps = &.{10}, .n_res = 1, .jobs = &jobs } };
+    try b.start(cfg1(1, 8));
+    defer b.deinit();
+    var sjf = A.policies.ShortestFirst{};
+    _ = try b.eng.run(&sjf, 1000);
+    try testing.expectEqual(@as(?i64, 2), b.rec.tickOf(2));
+}
+
+test "scenario: sjf_best_fit is shortest first, then tightest fit" {
+    // cap 10. job0 dur 3 demand 9; jobs 1-3 dur 2, demands 3, 6, 4.
+    // job0 fits tightest but is longer. Among the rest: job2 (leaves 4), then
+    // job3 (leaves 0); at t2 job1 (dur 2) goes before job0, which waits → t4.
+    const jobs = [_]JobSpec{
+        .{ .dur = 3, .demand = &.{9} },
+        .{ .dur = 2, .demand = &.{3} },
+        .{ .dur = 2, .demand = &.{6} },
+        .{ .dur = 2, .demand = &.{4} },
+    };
+    var a = Sim{ .script = .{ .caps = &.{10}, .n_res = 1, .jobs = &jobs } };
+    try a.start(cfg1(1, 8));
+    defer a.deinit();
+    var p = A.policies.SjfBestFit{};
+    _ = try a.eng.run(&p, 1000);
+    for ([_]i64{ 4, 2, 0, 0 }, 0..) |t, id| try testing.expectEqual(@as(?i64, t), a.rec.tickOf(@intCast(id)));
+}
+
 test "scenario: best_fit packs the tighter machine, FIFO takes the first" {
     // machines cap 10 and 5; job demand 5 → leaves 0.5 vs 0.0 normalized.
     const jobs = [_]JobSpec{.{ .dur = 1, .demand = &.{5} }};
@@ -651,12 +713,14 @@ test "scenario: reward kinds" {
     const jobs = [_]JobSpec{ .{ .dur = 2, .demand = &.{10} }, .{ .dur = 2, .demand = &.{10} } };
     var in_sys = A.rewards.NegInSystem{};
     var waiting = A.rewards.NegWaiting{};
+    var makespan = A.rewards.Makespan{};
     var zero = A.rewards.Zero{};
     var slow = A.rewards.Slowdown{};
     const want = [_]struct { r: ?sched.ports.Reward, v: f64 }{
         .{ .r = null, .v = -6 }, // default = neg_in_system
         .{ .r = .init(&in_sys), .v = -6 }, // 2+2+1+1
         .{ .r = .init(&waiting), .v = -2 }, // 1+1
+        .{ .r = .init(&makespan), .v = -4 }, // 4 ticks until both are done
         .{ .r = .init(&zero), .v = 0 },
         // slowdown: −Σ 1/T per job per tick in system; job0 2 ticks, job1 4 ticks,
         // T = 2 → −(2 + 4)/2 = −3 = −(slowdown 1 + slowdown 2)
@@ -1023,4 +1087,38 @@ test "scenario: a job rejected for a full pool still draws its profile" {
     try testing.expectEqual(@as(Elem, 4), eng.jobs.get(0).row(0)[0]);
     try testing.expectEqual(@as(usize, 2), rec.rejected.items.len);
     for (rec.rejected.items) |r| try testing.expectEqual(sched.model.RejectReason.pool_full, r);
+}
+
+test "scenario: first placement of every heuristic (docs/heuristics.md)" {
+    // Machines 100/100 and 60/80, both empty; jobs A, B, C, D = 0..3.
+    // The scores are worked out in docs/heuristics.md.
+    const jobs = [_]JobSpec{
+        .{ .dur = 4, .demand = &.{ 50, 20 } },
+        .{ .dur = 2, .demand = &.{ 20, 30 } },
+        .{ .dur = 2, .demand = &.{ 45, 60 } },
+        .{ .dur = 6, .demand = &.{ 30, 70 } },
+    };
+    var sim = Sim{ .script = .{ .caps = &.{ 100, 100, 60, 80 }, .n_res = 2, .jobs = &jobs } };
+    try sim.start(cfg1(2, 8));
+    defer sim.deinit();
+    const P = A.policies;
+    const st = sim.eng.state();
+    inline for (.{
+        .{ P.FifoBackfill, 0, 0 },
+        .{ P.FifoStrict, 0, 0 },
+        .{ P.ShortestFirst, 1, 0 },
+        .{ P.AreaFirst, 1, 0 },
+        .{ P.BestFit, 2, 1 },
+        .{ P.Tetris, 3, 1 },
+        .{ P.TetrisSrpt, 2, 1 },
+        .{ P.Packer, 2, 0 },
+        .{ P.SjfTetris, 2, 1 },
+        .{ P.SjfBestFit, 2, 1 },
+    }) |c| {
+        var p = c[0]{};
+        defer sched.ports.policy.deinitIfAny(c[0], &p);
+        const act = p.decide(&st);
+        try testing.expectEqual(sim.slotOf(c[1]), act.place.slot);
+        try testing.expectEqual(@as(u32, c[2]), act.place.machine);
+    }
 }

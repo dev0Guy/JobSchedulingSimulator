@@ -8,6 +8,9 @@ pub const policies = struct {
     pub const Tetris = @import("adapters/policies/tetris.zig").Tetris;
     pub const TetrisSrpt = @import("adapters/policies/tetris.zig").TetrisSrpt;
     pub const Packer = @import("adapters/policies/packer.zig").Packer;
+    pub const AreaFirst = @import("adapters/policies/sjf_pack.zig").AreaFirst;
+    pub const SjfTetris = @import("adapters/policies/sjf_pack.zig").SjfTetris;
+    pub const SjfBestFit = @import("adapters/policies/sjf_pack.zig").SjfBestFit;
 };
 
 pub const arrivals = struct {
@@ -28,6 +31,7 @@ pub const generators = struct {
 pub const rewards = struct {
     pub const NegInSystem = @import("adapters/rewards/basic.zig").NegInSystem;
     pub const NegWaiting = @import("adapters/rewards/basic.zig").NegWaiting;
+    pub const Makespan = @import("adapters/rewards/basic.zig").Makespan;
     pub const Zero = @import("adapters/rewards/basic.zig").Zero;
     pub const Slowdown = @import("adapters/rewards/slowdown.zig").Slowdown;
 };

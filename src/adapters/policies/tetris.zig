@@ -27,7 +27,7 @@ const model = @import("../../model.zig");
 const PairCache = @import("pair_cache.zig").PairCache;
 
 /// Alignment of slot `s` with machine `m` (see above).
-fn alignment(_: void, st: *const model.State, s: usize, m: usize) f32 {
+pub fn alignment(_: void, st: *const model.State, s: usize, m: usize) f32 {
     const j = st.jobs;
     const dur = j.duration[s];
     const job = j.get(s);

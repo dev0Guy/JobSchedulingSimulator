@@ -15,11 +15,18 @@ const Spec = cli.Spec;
 
 pub fn generator(arena: std.mem.Allocator, io: std.Io, s: Spec) !ports.UsageGenerator {
     if (std.mem.eql(u8, s.name, "random")) {
-        try s.only(&.{ "n", "caps", "dur", "demand", "varying" });
+        try s.only(&.{ "n", "caps", "dur", "demand", "varying", "short", "short_prob" });
         const g = try arena.create(A.generators.RandomProfiles);
         const dur = try s.range(u16, "dur", 1, 20);
         const dem = try s.range(Elem, "demand", 0, 30);
+        const short = try s.range(u16, "short", 1, 1);
+        const short_prob = try s.float("short_prob", 0);
+        // written so that NaN fails too
+        if (!(short_prob >= 0 and short_prob <= 1)) return error.InvalidArgs;
         g.* = .{
+            .short_min = short[0],
+            .short_max = short[1],
+            .short_prob = short_prob,
             .n_machines = try s.int(usize, "n", 4),
             .caps = try s.list(arena, Elem, "caps", &.{ 100, 80, 60, 40 }),
             .dur_min = dur[0],
@@ -103,6 +110,17 @@ fn loadPsplib(arena: std.mem.Allocator, io: std.Io, path: []const u8, acts: *std
     return n_ren;
 }
 
+test "random spec rejects short_prob outside 0..1, NaN included" {
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    for ([_][]const u8{ "nan", "-0.1", "1.1", "inf" }) |v| {
+        const spec = try std.fmt.allocPrint(arena, "random:short_prob={s}", .{v});
+        try std.testing.expectError(error.InvalidArgs, generator(arena, std.testing.io, try cli.Spec.parse(arena, "--machines", spec)));
+    }
+    _ = try generator(arena, std.testing.io, try cli.Spec.parse(arena, "--machines", "random:short_prob=0.5"));
+}
+
 test "psplib spec loads a file and a directory" {
     var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena_state.deinit();
@@ -174,7 +192,9 @@ pub fn arrivals(arena: std.mem.Allocator, s: Spec) !ports.ArrivalSource {
     if (std.mem.eql(u8, s.name, "batch")) {
         try s.only(&.{"n"});
         const p = try arena.create(A.arrivals.Poisson);
-        p.* = .{ .total = try s.int(usize, "n", 200), .rate = 0 };
+        const n = try s.range(usize, "n", 200, 200);
+        if (n[0] == 0) return cli.fail("--jobs batch: n must be >= 1", .{});
+        p.* = .{ .total = n[1], .rate = 0, .total_min = if (n[0] < n[1]) n[0] else 0, .total_max = n[1] };
         return .init(p);
     }
     return cli.fail("--jobs: unknown arrival source '{s}' (see --list)", .{s.name});
@@ -190,6 +210,10 @@ pub fn reward(arena: std.mem.Allocator, s: Spec) !ports.Reward {
     if (std.mem.eql(u8, s.name, "neg_waiting")) {
         try s.only(&.{});
         return .init(try arena.create(A.rewards.NegWaiting));
+    }
+    if (std.mem.eql(u8, s.name, "makespan")) {
+        try s.only(&.{});
+        return .init(try arena.create(A.rewards.Makespan));
     }
     if (std.mem.eql(u8, s.name, "zero")) {
         try s.only(&.{});
@@ -256,6 +280,9 @@ pub const policy_types = .{
     A.policies.Tetris,
     A.policies.TetrisSrpt,
     A.policies.Packer,
+    A.policies.AreaFirst,
+    A.policies.SjfTetris,
+    A.policies.SjfBestFit,
 };
 
 pub fn hasPolicy(name: []const u8) bool {
@@ -326,6 +353,7 @@ pub const list_text =
     \\Machines / usage generators (--machines):
     \\  random   n=4  caps=100/80/60/40  dur=1-20  demand=0-30  varying=0
     \\           machines cycle through caps; uniform random duration and demand
+    \\           short=1-1 short_prob=0: with prob short_prob a job's duration is drawn from short
     \\  deeprm   n=1  cap=100  short=3  long=10-15  short_prob=0.8
     \\           DeepRM workload: 80% short jobs, one dominant resource per job
     \\  psplib   path=<.sm file or dir>  n=1  cap=100  order=random
@@ -339,12 +367,15 @@ pub const list_text =
     \\  pareto       n=500  rate=1.0  alpha=1.5             heavy-tailed gaps (infinite variance if alpha <= 2)
     \\  selfsimilar  n=500  rate=1.0  sources=8  alpha=1.4  period=50
     \\               Pareto ON/OFF sources, long-range dependent, Hurst H = (3 - alpha)/2
-    \\  batch        n=200                                 all jobs at tick 0
+    \\  batch        n=200                                 all jobs at tick 0 (n=lo-hi: random count per episode)
     \\
     \\Policies (--policy):
     \\  fifo         oldest job that fits now (backfill)
     \\  fifo_strict  only the oldest job; wait if it does not fit
     \\  sjf          shortest job that fits now
+    \\  area_first   smallest duration x demand that fits now (completion time on packing)
+    \\  sjf_tetris   sjf, ties in duration broken by tetris alignment
+    \\  sjf_best_fit sjf, ties in duration broken by least capacity left
     \\  best_fit     (job, machine) pair leaving least free capacity
     \\  random       random legal placement
     \\  tetris       (job, machine) pair whose demand best aligns with free capacity over time
@@ -355,6 +386,7 @@ pub const list_text =
     \\Rewards (--reward), per elapsed tick:
     \\  neg_in_system           -(waiting + running)        (default)
     \\  neg_waiting             -waiting
+    \\  makespan                -1 per tick (return = -makespan)
     \\  slowdown  min_dur=1     -sum 1/max(T_j, min_dur) over jobs in system (DeepRM)
     \\  zero                    0
     \\

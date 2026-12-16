@@ -20,13 +20,48 @@ Outputs go to `paper/out/`, which git ignores: `ptr.pt` holds the weights, the c
 
 `ENV_KW` in `ptrmcts.py` defines the environment:
 - 1 DeepRM machine;
-- 80 Poisson jobs at 0.8 per tick;
+- 20 Poisson jobs at 0.8 per tick;
 - 2 resources;
 - a 20-tick horizon;
-- a waiting pool with one slot per job (80), so it is never full: no job is rejected and the model always sees every waiting job;
+- a waiting pool with one slot per job (20), so it is never full: no job is rejected and the model always sees every waiting job;
 - the DeepRM slowdown reward.
 
 Its sum over an episode is minus the total slowdown.
+
+`--workload packing` (train.py, ppo.py; evaluate.py for heuristics alone) is a
+second scenario: 20 jobs (`--jobs N` for more), all there at tick 0, 5 ticks
+each, demand 10-70% per resource, and the `makespan` reward (-1 per tick). No
+job is shorter than another, so sjf equals fifo and only packing matters.
+Report it next to the default scenario, not instead of it.
+
+`--reward completion` (train.py, ppo.py; evaluate.py for heuristics alone)
+replaces the workload's reward with -(jobs waiting + running) per tick: the
+return is minus the total completion time (done tick - arrival tick).
+The grid encoder now has 64 channels and 1x3 max/avg pools by default
+(`--channels`, `--no-pool`); old checkpoints keep their own settings.
+
+`--workload packing_small` is the same with demand 15-55%, about 3 jobs per
+round. Greedy packing is furthest from optimal there (tetris misses the
+optimum in 28% of 10-job episodes), so it is the scenario where a learned
+policy can beat tetris. Train on 10 jobs and evaluate on 100 by tournament:
+
+    python paper/ppo.py --workload packing_small --jobs 10 --gamma 0.999 --out paper/out/ppo_small10.zip
+    python paper/evaluate.py --ppo paper/out/ppo_small10.zip --jobs 100 --policies tetris,best_fit,sjf
+
+`--workload packing_mixed` is packing_small where each job is short (1-4
+ticks, uniform) with probability 0.5 and 5 ticks otherwise
+(`random:...,short=1-4,short_prob=0.5`). Job order now matters too: with
+`--reward completion` sjf beats tetris (14.4 vs 20.8 ticks per job, 20 jobs).
+
+`ppo.py --jobs 100 --jobs-min 20` keeps 100 job slots but draws each
+episode's job count uniformly in 20..100 (`batch:n=20-100`, seeded, batch
+workloads only), so the model also sees partly empty queues. That is what
+the tournament feeds it above `--jobs`: a model trained on exactly 100 jobs
+lost to sjf on 140-300 jobs, while it beat sjf on 100.
+
+MCTS restores states by replaying the episode's seed, so with Poisson arrivals
+its search sees the real future arrivals, which heuristics and PPO do not.
+In the packing scenario every job is known at tick 0, so this does not apply.
 
 ## Model
 
@@ -42,23 +77,73 @@ A transformer encoder and a glimpse produce a context vector q. As in a pointer 
 
 Illegal actions are masked out. The action order matches `SchedEnv`.
 
+Network as PPO uses it by default (`ppo.py`). ptr (`train.py`) differs: no
+extra 1x3 convolutions, one transformer layer instead of DeepSets, and an
+attention glimpse instead of mean + max pooling for q.
+
+```mermaid
+flowchart TD
+    J["Jobs (N)<br/>2x20 demand grid + wait, age, valid"] --> E
+    M["Machines (M)<br/>2x20 free-capacity grid"] --> E
+    subgraph E["Shared grid encoder (same weights for jobs and machines)"]
+        direction LR
+        C1["3x Conv 1x3<br/>64 ch, ReLU"] --> P["Max pool + avg pool<br/>1x3, padding 1<br/>stacked with input: 192 ch"]
+        P --> C2["Conv 1x20<br/>whole time row, 64 ch"]
+        C2 --> L["MLP<br/>128 -> 64 -> 64"]
+    end
+    E --> T["Token layer + type embedding<br/>(adds wait, age, valid for jobs)"]
+    T --> D["2x DeepSets block<br/>each item + mean of all items"]
+    D --> H["Job / machine vectors (64 each)"]
+    D --> Q["State summary q<br/>mean + max over items"]
+    H --> PS["Pair scores<br/>W3 job . W4 machine + job score"]
+    Q --> PS
+    Q --> W["Wait score"]
+    Q --> V["Value (critic)"]
+    PS --> S["Mask illegal + softmax<br/>probabilities over J*M + 1 actions"]
+    W --> S
+```
+
+Options: `--channels` (default 64), `--no-pool`, `--conv-layers` (ppo.py),
+`--layers`, `--mixer`. Old checkpoints keep their own settings.
+
 ## Search
 
 MCTS is PUCT in the AlphaZero style:
 - the network gives the prior and evaluates leaves;
 - Q values are min-max normalized (as in MuZero);
-- Dirichlet noise is added at the root during training.
+- Dirichlet noise is added at the root during training;
+- leaves are evaluated in batches (`--mcts-batch`, default 8): virtual loss
+  sends the simulations of one batch down different paths, and the network
+  runs once per batch, on the occupied job slots only (~5x faster than one
+  full call per leaf).
 
 The engine cannot be cloned. Each simulation therefore restores the root state with `reset(seed)` and replays the actions taken so far. Every restore checks that the replayed state matches the recorded one, so this relies on, and continuously verifies, that the engine is deterministic for a given seed.
 
 ## Training
 
-1. Imitate `tetris_srpt` for 40 episodes.
+1. Imitate `sjf` for 40 episodes (`--bc-teacher`).
 2. Repeat:
-   - play self-play episodes, sampling from the visit distribution π for the first 30 moves and choosing greedily after that;
-   - train on `CE(π) + 0.5·Huber(value, discounted return / 10)`.
+   - play self-play episodes, sampling from the visit distribution for the first 30 moves and choosing greedily after that;
+   - policy target π = visit counts^(1/T), `--pi-temp` T = 0.5: sharper than the counts, so the network learns the search's choice;
+   - value target: n-step bootstrapped return (`--n-step` 20) from the search value 20 moves later, divided by 10;
+   - the value head predicts h(G) = sign(G)(√(|G|+1) − 1) + 0.001·G (MuZero's value transform), which keeps the loss well scaled with gamma 0.999 and cut-off penalties;
+   - train on `CE(π) + 0.5·Huber(value, h(target))`.
 
 All randomness is seeded from `--seed`. Training episode e uses seed `seed·10⁶ + e`.
+
+## PPO baseline
+
+`paper/ppo.py` trains sb3-contrib's MaskablePPO with the same PointerNet as
+actor and critic (`--policy mlp` for sb3's flat MLP), illegal actions masked,
+rewards normalized by VecNormalize, same env and cut-off penalty.
+Evaluate it next to everything else with
+`python paper/evaluate.py paper/out/ptr.pt --ppo paper/out/ppo.zip`; its
+training seeds (block `--seed`, default 1) are checked against the eval seeds.
+
+Tournament (evaluation only): train on few slots (`ppo.py --jobs 10`), then
+`evaluate.py --ppo ... --jobs 25` runs the same weights on 25 jobs: placeable
+jobs are split into groups of 10 (padded, masked), each group's best job
+advances, and a final round over the winners picks the action (`ppo_tour10`).
 
 ## Running fast (GPU / many-core machine)
 
@@ -108,6 +193,7 @@ If any check fails, the script exits with an error.
 
 Other safeguards:
 - Checkpoints are loaded with `weights_only=True`, so loading one cannot run code.
+  PPO models (`.zip`, sb3 format) have no such protection: only evaluate files you trust.
 - Outputs are written atomically.
 - During search, every replay is checked against a hash of the full state: each machine's free capacity, plus each waiting job's grid, duration and arrival tick.
 

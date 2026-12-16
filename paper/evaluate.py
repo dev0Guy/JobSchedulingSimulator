@@ -20,7 +20,8 @@ Fairness / reproducibility
 
 Metrics per episode (from the trace): average slowdown (wait + dur) / dur,
 average wait, makespan, total reward, jobs rejected (full pool, impossible)
-admitted jobs left unplaced, and episodes cut off at --max-ticks.
+admitted jobs left unplaced, and episodes cut off at --max-ticks. Jobs
+unplaced at the cut count as placed at that tick (a lower bound).
 Writes paper/out/eval.json and prints a mean ± std table.
 """
 
@@ -37,11 +38,14 @@ from pathlib import Path
 import numpy as np
 import torch
 
-from ptrmcts import (ENV_KW, EVAL_SEED_START, MCTS, PointerNet, act_greedy, atomic_write, fingerprint,
-                     train_seed_range)
+from tournament import padded_action, tournament_action
+
+from ptrmcts import (REWARDS, WORKLOADS, EVAL_SEED_START, with_reward, MCTS, PointerNet, act_greedy, atomic_write, fingerprint, with_jobs,
+                     train_seed_range, load_weights, read_ppo_meta)
 from sched_env import SchedEnv
 
-BUILTIN = ["fifo", "sjf", "best_fit", "tetris", "tetris_srpt", "packer", "random"]
+BUILTIN = ["fifo", "sjf", "best_fit", "tetris", "tetris_srpt", "packer",
+           "area_first", "sjf_tetris", "sjf_best_fit", "random"]
 
 
 def read_trace(path: Path) -> tuple[dict, dict]:
@@ -61,8 +65,20 @@ def read_trace(path: Path) -> tuple[dict, dict]:
             done = e
     sd = [(p["t"] - p["arrival"] + p["dur"]) / p["dur"] for p in places]
     wait = [p["t"] - p["arrival"] for p in places]
+    comp = [p["t"] - p["arrival"] + p["dur"] for p in places]
+    if done and done.get("truncated"):
+        # admitted jobs never placed: counted as if placed at the cut-off (a
+        # lower bound), or a policy that starves jobs would look better
+        placed = {p["id"] for p in places}
+        for k, v in work.items():
+            if v[1] is not None and k not in placed:
+                w = done["t"] - v[0]
+                wait.append(w)
+                comp.append(w + v[1])
+                sd.append((w + v[1]) / v[1])
     m = {"slowdown": float(np.mean(sd)) if sd else float("nan"),
          "wait": float(np.mean(wait)) if wait else float("nan"),
+         "completion": float(np.mean(comp)) if comp else float("nan"),
          "makespan": done["makespan"] if done else None,
          "unplaced": sum(1 for v in work.values() if v[1] is not None) - len(places),  # admitted, never placed
          "rejected": sum(1 for v in work.values() if v[1] is None),
@@ -109,6 +125,11 @@ def run(env, seed, policy, trace: Path) -> dict:
         done = term or trunc
     env.stop_trace()
     m, work = read_trace(trace)
+    if m["truncated"]:
+        # the engine's makespan covers placed jobs only (0 if none was placed),
+        # which would make a policy that never finishes look best; the cut-off
+        # tick is a lower bound of the real one
+        m["makespan"] = info["stats"]["now"]
     m.update(reward=total, sec=time.time() - t0, illegal=info["stats"]["illegal"])
     return m, work
 
@@ -119,12 +140,26 @@ def main():
     ap.add_argument("--episodes", type=int, default=20)
     ap.add_argument("--seed-start", type=int, default=EVAL_SEED_START)
     ap.add_argument("--sims", type=int, default=32, help="MCTS simulations per move (0 = skip ptr+mcts)")
+    ap.add_argument("--rollout", default=None,
+                    help="ptr+mcts: value leaves by playing this built-in policy to the end (e.g. tetris) instead of the value head")
     ap.add_argument("--policies", default=",".join(BUILTIN))
     ap.add_argument("--max-ticks", type=int, default=2000,
                     help="end (truncate) an episode after this many ticks; counted in the 'truncated' column")
+    ap.add_argument("--workload", choices=list(WORKLOADS), default=None,
+                    help="heuristics only (a model brings its own env). deeprm: Poisson arrivals, slowdown reward; packing: equal-length jobs all at tick 0, makespan reward; packing_small: same, demand 15-55%%; packing_mixed: packing_small with half the jobs 1-4 ticks")
+    ap.add_argument("--reward", choices=list(REWARDS), default=None,
+                    help="heuristics only: override the workload's reward (a model brings its own)")
+    ap.add_argument("--jobs", type=int, default=None,
+                    help="evaluate on this many jobs per episode; a PPO model trained on fewer job slots "
+                         "picks actions by tournament (paper/tournament.py)")
+    ap.add_argument("--ppo", default=None, help="also evaluate a MaskablePPO model from ppo.py (.zip). Only load files you trust: "
+                         "the sb3 format can run code when opened")
     ap.add_argument("--device", default="cpu")
     ap.add_argument("--out", default="paper/out/eval.json")
     args = ap.parse_args()
+
+    if (args.workload or args.reward) and (args.checkpoint or args.ppo):
+        ap.error("--workload/--reward are for heuristics only: a model is evaluated on the env it was trained on")
 
     random.seed(0)
     np.random.seed(0)
@@ -143,7 +178,17 @@ def main():
         overlap = [s for s in seeds if s in used]
         if overlap:
             raise SystemExit(f"evaluation seeds {overlap[0]}.. were used in training ({used.start}..{used.stop - 1})")
-    env_kw = dict(ck["env"] if ck else ENV_KW)
+    ppo_meta = None
+    if args.ppo:
+        ppo_meta = read_ppo_meta(args.ppo)
+        lo, hi = ppo_meta["seeds"]
+        overlap = [s for s in seeds if lo <= s < hi]
+        if overlap:
+            raise SystemExit(f"evaluation seeds {overlap[0]}.. were used in PPO training ({lo}..{hi - 1})")
+        if ck and with_jobs(ppo_meta["env"], args.jobs) != with_jobs(ck["env"], args.jobs):
+            raise SystemExit("ptr checkpoint and PPO model were trained on different envs"
+                             + (" (pass --jobs if only the job count differs)" if args.jobs is None else " (not only in the job count)"))
+    env_kw = with_jobs(ck["env"] if ck else ppo_meta["env"] if ppo_meta else with_reward(WORKLOADS[args.workload or "deeprm"], args.reward), args.jobs)
     # a policy that keeps choosing "wait" would otherwise never end the episode;
     # every job has arrived long before this, so the cap does not change the workload
     env_kw["max_ticks"] = env_kw.get("max_ticks") or args.max_ticks
@@ -151,15 +196,34 @@ def main():
 
     policies = {name: (lambda e, o, s, p, n=name: e.policy_action(n)) for name in args.policies.split(",") if name}
     if ck:
-        net = PointerNet.for_env(env, d=ck["d_model"]).to(device)
-        net.load_state_dict(ck["model"])
+        net = PointerNet.for_env(env, **ck.get("net", {"d": ck["d_model"], "layers": 2})).to(device)
+        load_weights(net, ck["model"], args.checkpoint)
         net.eval()
         policies["ptr"] = lambda e, o, s, p: act_greedy(net, o, e.action_masks(), device)
         if args.sims:
             mcts = MCTS(net, env_kw, device, sims=args.sims, gamma=tr["gamma"], reward_scale=tr["reward_scale"],
-                        trunc_penalty=tr.get("trunc_penalty", 0.0))
-            policies[f"ptr+mcts{args.sims}"] = (
+                        trunc_penalty=tr.get("trunc_penalty", 0.0), rollout=args.rollout)
+            policies[f"ptr+mcts{args.sims}" + (f"+{args.rollout}" if args.rollout else "")] = (
                 lambda e, o, s, p: int(np.argmax(mcts.search(s, p, fingerprint(e), noise=False))))
+
+    if args.ppo:
+        from sb3_contrib import MaskablePPO
+        ppo = MaskablePPO.load(args.ppo, device=args.device)
+        W = ppo_meta["env"]["max_jobs"]
+        M = env.dims.n_machines
+        if W >= env_kw["max_jobs"]:  # fewer jobs than slots: the rest are empty
+            predict = lambda o, m: int(ppo.predict(o, action_masks=m, deterministic=True)[0])  # noqa: E731
+            policies["ppo"] = lambda e, o, s, p: padded_action(predict, o, e.action_masks(), W, M)
+        else:  # trained on W job slots: tournament over groups of W
+            from stable_baselines3.common.utils import obs_as_tensor
+
+            def probs(o, m):
+                t = {k: v[None] for k, v in obs_as_tensor(o, ppo.device).items()}
+                with torch.no_grad():
+                    d = ppo.policy.get_distribution(t, action_masks=m[None])
+                return d.distribution.probs[0].cpu().numpy()
+
+            policies[f"ppo_tour{W}"] = lambda e, o, s, p: tournament_action(probs, o, e.action_masks(), W, M)
 
     results = {name: [] for name in policies}
     checks = {"workload_mismatch": [], "nondeterministic": []}
@@ -178,12 +242,13 @@ def main():
                     h = [hashlib.sha256((tmp / f).read_bytes()).hexdigest() for f in (f"{k}.jsonl", "again.jsonl")]
                     if h[0] != h[1]:
                         checks["nondeterministic"].append(seed)
-            print(f"seed {seed}: " + "  ".join(f"{n} {results[n][-1]['slowdown']:.2f}" for n in policies))
+            key = {"makespan": "makespan", "neg_in_system": "completion"}.get(env.reward, "slowdown")
+            print(f"seed {seed} {key}: " + "  ".join(f"{n} {results[n][-1][key]:.2f}" for n in policies))
 
     print(f"\n{len(seeds)} seeds from {args.seed_start}; same workload for every policy: "
           f"{'yes' if not checks['workload_mismatch'] else 'NO ' + str(checks['workload_mismatch'])}; "
           f"engine deterministic: {'yes' if not checks['nondeterministic'] else 'NO ' + str(checks['nondeterministic'])}\n")
-    cols = ["slowdown", "wait", "makespan", "reward", "rejected", "unplaced", "truncated", "sec"]
+    cols = ["slowdown", "wait", "completion", "makespan", "reward", "rejected", "unplaced", "truncated", "sec"]
     print(f"{'policy':<14}" + "".join(f"{c:>18}" for c in cols))
     summary = {}
     for name, rows in results.items():

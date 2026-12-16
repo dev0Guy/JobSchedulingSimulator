@@ -37,10 +37,10 @@ Always use ReleaseFast for real measurements; Debug is ~10–50× slower.
 |---|---|---|
 | `--machines <spec>` | machine capacities + job profiles | `random` |
 | `--jobs <spec>` | arrival process | `poisson` |
-| `--policy <spec>` | `fifo`, `fifo_strict`, `sjf`, `best_fit`, `tetris`, `tetris_srpt[:weight=w]`, `packer`, `random` | `fifo` |
+| `--policy <spec>` | `fifo`, `fifo_strict`, `sjf`, `best_fit`, `tetris`, `tetris_srpt[:weight=w]`, `packer`, `area_first`, `sjf_tetris`, `sjf_best_fit`, `random` | `fifo` |
 | `--observe <spec>` | `viz`, `metrics`, `log` (repeatable) | none |
 | `--res`, `--ticks`, `--pool` | resources, horizon, waiting slots | 10, 100, 128 |
-| `--reward <spec>` | `neg_in_system`, `neg_waiting`, `slowdown`, `zero` | `neg_in_system` |
+| `--reward <spec>` | `neg_in_system`, `neg_waiting`, `slowdown`, `makespan`, `zero` | `neg_in_system` |
 | `--max-ticks <n>` | truncate episodes | never |
 | `--seed`, `--episodes` | first seed; episode *i* uses `seed + i` | 42, 1 |
 | `--list` | every adapter with its options | |
@@ -87,7 +87,13 @@ Arrivals and profiles are independent: any `--jobs` works with any `--machines`.
 | `tetris` | (job, machine) with the largest Σ_r Σ_t demand·free / cap² over the job's duration (Grandl et al. 2014) | multi-resource packing across time |
 | `tetris_srpt` | `tetris` alignment − weight · ε · duration, ε = mean(alignment)/mean(duration) over the candidates (the paper's combination) | packing *and* completion time |
 | `packer` | DeepRM's Packer: max Σ_r free[r][now] · demand[r] over the pairs that fit; no normalization, current tick only | packing (DeepRM baseline) |
+| `area_first` | smallest duration × demand that fits now | completion time on packing |
+| `sjf_tetris` | shortest job; equal durations by `tetris` alignment | completion time, then packing |
+| `sjf_best_fit` | shortest job; equal durations by least capacity left | completion time, then packing |
 | `random` | random legal placement | sanity baseline |
+
+[heuristics.md](heuristics.md) explains each one in detail, including several
+machines and resources, with a worked example.
 
 Pure `tetris` favours large jobs (they score highest), so it packs well but
 has the worst slowdown of the set; `tetris_srpt` adds the paper's
@@ -121,6 +127,7 @@ waiting jobs and the running jobs (id, machine, start, duration).
 |---|---|---|
 | `neg_in_system` (default) | −(waiting + running) | −Σ (wait + duration): mean time in system |
 | `neg_waiting` | −waiting | −Σ wait |
+| `makespan` | −1 | −makespan |
 | `slowdown:min_dur=1` | −Σ 1/max(T_j, min_dur) over jobs in system | −Σ (wait + T_j)/T_j: total slowdown (DeepRM, Mao et al. 2016); `min_dur > 1` gives bounded slowdown |
 | `zero` | 0 | heuristics / benchmarks |
 

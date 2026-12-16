@@ -84,6 +84,7 @@ def load() -> C.CDLL:
         "sim_duration_ptr": ([P], u16p),
         "sim_arrival_ptr": ([P], C.POINTER(C.c_int64)),
         "sim_now": ([P], C.c_int64),
+        "sim_running": ([P, C.POINTER(C.c_int64), u16p, C.c_size_t], C.c_size_t),
         "sim_trace_open": ([P, C.c_char_p], C.c_int),
         "sim_trace_close": ([P], C.c_int),
         "sim_stats": ([P, C.POINTER(SimStats)], None),

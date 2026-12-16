@@ -29,11 +29,13 @@ from __future__ import annotations
 
 import ctypes as C
 import hashlib
+import json
 import math
 import os
 import sys
 import tempfile
 from dataclasses import dataclass, field
+from pathlib import Path
 
 import numpy as np
 import torch
@@ -52,7 +54,7 @@ from sched_env import _lib  # noqa: E402
 # The waiting pool has one slot per job in the episode, so it can never be
 # full: no job is rejected and the model always sees every waiting job (the
 # pointer network handles any number of jobs; empty slots are masked).
-N_JOBS = 80
+N_JOBS = 20
 ENV_KW = dict(
     machines="deeprm:n=1",
     jobs=f"poisson:n={N_JOBS},rate=0.8",
@@ -62,9 +64,31 @@ ENV_KW = dict(
     reward="slowdown",
     # Hard episode limit. Without it a policy that keeps choosing "wait" never
     # ends the episode (and MCTS replay makes each step slower): training
-    # would hang. A normal episode of 80 jobs ends in ~100-200 ticks.
+    # would hang. A normal episode ends long before this.
     max_ticks=2000,
 )
+
+# Second scenario: packing. Every job is at the machine from tick 0 and runs
+# 5 ticks, so there is no short job to put first (sjf = fifo) and only how well
+# demands fit together matters. The objective is makespan. With no future
+# arrivals, MCTS (which replays the episode's real seed) also has no unfair
+# knowledge over online policies here, unlike with Poisson arrivals.
+WORKLOADS = {
+    "deeprm": ENV_KW,
+    "packing": {**ENV_KW, "machines": "random:n=1,caps=100/100,dur=5-5,demand=10-70",
+                "jobs": f"batch:n={N_JOBS}", "reward": "makespan"},
+}
+# packing_small: the same with demand 15-55%, about 3 jobs per round. Greedy
+# packing is furthest from optimal here (10 jobs: tetris misses the optimum in
+# 28% of episodes vs 2% for 10-70; 100 jobs: ~3 rounds above the lower bound),
+# so a learned policy has the most room to beat tetris.
+WORKLOADS["packing_small"] = {**WORKLOADS["packing"],
+                              "machines": "random:n=1,caps=100/100,dur=5-5,demand=15-55"}
+# packing_mixed: packing_small where half the jobs are short (1-4 ticks
+# instead of 5), so the order of jobs matters as well as the packing.
+WORKLOADS["packing_mixed"] = {**WORKLOADS["packing"],
+                              "machines": "random:n=1,caps=100/100,dur=5-5,short=1-4,short_prob=0.5,demand=15-55"}
+BC_TEACHER = {"deeprm": "sjf", "packing": "tetris", "packing_small": "tetris", "packing_mixed": "tetris"}  # default teacher per workload
 
 # Seed ranges: training and evaluation never share a workload.
 EVAL_SEED_START = 10**12  # training uses seed·10⁶ + episode
@@ -95,17 +119,51 @@ def atomic_write(path, write) -> None:
         raise
 
 
-def env_config(psplib: str | None = None) -> dict:
-    """ENV_KW, or with job profiles from PSPLIB instances (a .sm file or a
+def env_config(psplib: str | None = None, workload: str = "deeprm") -> dict:
+    """WORKLOADS[workload], or ENV_KW with job profiles from PSPLIB instances (a .sm file or a
     directory of them): 4 renewable resources, demand / availability x 100."""
     if not psplib:
-        return dict(ENV_KW)
+        return dict(WORKLOADS[workload])
+    if workload != "deeprm":
+        raise ValueError("--psplib cannot be combined with --workload")
     path = os.path.abspath(psplib)
     if not os.path.exists(path):
         raise FileNotFoundError(path)
     if "," in path or "=" in path:
         raise ValueError(f"PSPLIB path must not contain ',' or '=': {path}")
     return {**ENV_KW, "machines": f"psplib:path={path},n=1", "n_res": 4}
+
+
+# Reward names accepted by --reward, mapped to the engine's reward kinds.
+# completion: -(jobs waiting + running) per tick, so an episode's return is
+# minus the sum over jobs of (completion tick - arrival tick).
+REWARDS = {"completion": "neg_in_system", "makespan": "makespan", "slowdown": "slowdown"}
+
+
+def with_reward(env_kw: dict, reward: str | None) -> dict:
+    """env_kw with its reward replaced (unchanged if reward is None)."""
+    if reward is None:
+        return dict(env_kw)
+    if reward not in REWARDS:
+        raise ValueError(f"unknown reward {reward!r} (choose from {sorted(REWARDS)})")
+    return {**env_kw, "reward": REWARDS[reward]}
+
+
+def with_jobs(env_kw: dict, n: int | None, n_min: int | None = None) -> dict:
+    """env_kw with n jobs per episode and n job slots (unchanged if n is None).
+    n_min: each episode draws its job count uniformly in n_min..n (batch arrivals only)."""
+    if n is None:
+        if n_min is not None:
+            raise ValueError("--jobs-min needs --jobs")
+        return dict(env_kw)
+    kind, _, params = env_kw["jobs"].partition(":")
+    kv = dict(p.split("=") for p in params.split(",") if p)
+    kv["n"] = str(n)
+    if n_min is not None:
+        if kind != "batch" or not 1 <= n_min <= n:
+            raise ValueError(f"--jobs-min needs batch arrivals and 1 <= jobs-min <= jobs (got {kind}, {n_min}, {n})")
+        kv["n"] = f"{n_min}-{n}"
+    return {**env_kw, "jobs": f"{kind}:" + ",".join(f"{k}={v}" for k, v in kv.items()), "max_jobs": n}
 
 
 def make_env(**overrides) -> SchedEnv:
@@ -138,17 +196,103 @@ def collate(feats: list[dict], masks: list[np.ndarray], device) -> tuple:
 # ----------------------------------------------------------------------------- model
 
 
-class PointerNet(nn.Module):
-    def __init__(self, job_dim: int, mach_dim: int, d: int = 128, heads: int = 4, layers: int = 2):
+JOB_EXTRA = 3  # per-job scalars after the demand grid: wait, age, valid (see featurize)
+
+
+class GridEncoder(nn.Module):
+    """Shared encoder of an (n_res, n_ticks) grid -- a job's demand or a
+    machine's free capacity. A Conv2d with kernel 1 x n_ticks reads each
+    resource's whole time row with the same filters (weights shared across
+    resources), giving `channels` features per resource; an MLP mixes the
+    n_res x channels features into one vector of size d.
+
+    conv_layers > 0 first stacks that many 1x3 convolutions along time (same
+    padding, ReLU), so local patterns (a demand step, a free gap) are found
+    before the full-row filter.
+
+    pool: the full-row filter also sees a 1x3 max pool and a 1x3 average pool
+    of its input (stride 1, padding 1, so the time length stays n_ticks),
+    stacked as extra channels next to the input itself."""
+
+    def __init__(self, n_res: int, n_ticks: int, d: int, channels: int = 32, conv_layers: int = 0,
+                 pool: bool = False):
         super().__init__()
-        self.d = d
-        self.job_in = nn.Sequential(nn.Linear(job_dim, d), nn.ReLU(), nn.Linear(d, d))
-        self.mach_in = nn.Sequential(nn.Linear(mach_dim, d), nn.ReLU(), nn.Linear(d, d))
+        self.n_res, self.n_ticks = n_res, n_ticks
+        pre, c_in = [], 1
+        for _ in range(conv_layers):
+            pre += [nn.Conv2d(c_in, channels, kernel_size=(1, 3), padding=(0, 1)), nn.ReLU()]
+            c_in = channels
+        self.pre = nn.Sequential(*pre)  # empty: old checkpoints load unchanged
+        self.pool = pool
+        if pool:
+            self.maxp = nn.MaxPool2d((1, 3), stride=1, padding=(0, 1))
+            self.avgp = nn.AvgPool2d((1, 3), stride=1, padding=(0, 1))
+            c_in *= 3
+        self.conv = nn.Conv2d(c_in, channels, kernel_size=(1, n_ticks))
+        self.mlp = nn.Sequential(nn.Linear(n_res * channels, d), nn.ReLU(), nn.Linear(d, d))
+
+    def forward(self, grid):  # (B, N, n_res*n_ticks) -> (B, N, d)
+        B, N, _ = grid.shape
+        x = grid.reshape(B * N, 1, self.n_res, self.n_ticks)
+        x = self.pre(x)
+        if self.pool:  # (B*N, 3C, n_res, n_ticks)
+            x = torch.cat([x, self.maxp(x), self.avgp(x)], 1)
+        x = torch.relu(self.conv(x))  # (B*N, C, n_res, 1)
+        return self.mlp(x.flatten(1)).reshape(B, N, -1)
+
+
+class DeepSetsBlock(nn.Module):
+    """Transformer-free context mixing: every token is updated from itself and
+    the masked mean of all tokens, h <- h + MLP([h, mean(h)]). Permutation
+    equivariant and works for any number of tokens, like attention, but
+    linear in the number of jobs."""
+
+    def __init__(self, d: int):
+        super().__init__()
+        self.mlp = nn.Sequential(nn.Linear(2 * d, 2 * d), nn.ReLU(), nn.Linear(2 * d, d))
+        self.norm = nn.LayerNorm(d)
+
+    def forward(self, h, keep):  # keep (B, N) bool
+        w = keep.float()[..., None]
+        mean = (h * w).sum(1, keepdim=True) / w.sum(1, keepdim=True).clamp(min=1)
+        return self.norm(h + self.mlp(torch.cat([h, mean.expand_as(h)], -1)))
+
+
+def masked_pool(h, keep):
+    """(B, N, d), (B, N) -> (B, 2d): masked mean and max over tokens."""
+    w = keep.float()[..., None]
+    mean = (h * w).sum(1) / w.sum(1).clamp(min=1)
+    mx = h.masked_fill(~keep[..., None], float("-inf")).max(1).values
+    return torch.cat([mean, mx], -1)
+
+
+class PointerNet(nn.Module):
+    def __init__(self, n_res: int, n_ticks: int, d: int = 64, heads: int = 4, layers: int = 1,
+                 channels: int = 32, mixer: str = "transformer", conv_layers: int = 0, pool: bool = False):
+        """mixer: "transformer" (attention between jobs and machines, then an
+        attention glimpse) or "deepsets" (DeepSetsBlock x layers, then mean+max
+        pooling for q). conv_layers: extra 1x3 convs in the grid encoder.
+        channels: filters per conv layer. pool: 1x3 max/avg pools next to
+        the grid encoder's full-row filter (see GridEncoder)."""
+        super().__init__()
+        if mixer not in ("transformer", "deepsets"):
+            raise ValueError(f"unknown mixer {mixer!r}")
+        self.mixer = mixer
+        self.d, self.grid_len = d, n_res * n_ticks
+        # jobs and machines share the grid encoder and the token projection;
+        # a job's token also sees its JOB_EXTRA scalars (zeros for machines),
+        # and the type embedding tells the two apart
+        self.grid = GridEncoder(n_res, n_ticks, d, channels, conv_layers, pool)
+        self.token = nn.Linear(d + JOB_EXTRA, d)  # merges the scalars in; one layer is enough
         self.type_emb = nn.Parameter(torch.zeros(2, d))  # job / machine
-        layer = nn.TransformerEncoderLayer(d, heads, 4 * d, dropout=0.0, batch_first=True)
-        self.enc = nn.TransformerEncoder(layer, layers)
-        self.glimpse = nn.MultiheadAttention(d, heads, batch_first=True)
-        self.q0 = nn.Parameter(torch.randn(1, 1, d) * 0.02)
+        if mixer == "transformer":
+            layer = nn.TransformerEncoderLayer(d, heads, 4 * d, dropout=0.0, batch_first=True)
+            self.enc = nn.TransformerEncoder(layer, layers)
+            self.glimpse = nn.MultiheadAttention(d, heads, batch_first=True)
+            self.q0 = nn.Parameter(torch.randn(1, 1, d) * 0.02)
+        else:
+            self.blocks = nn.ModuleList(DeepSetsBlock(d) for _ in range(layers))
+            self.pool = nn.Sequential(nn.Linear(2 * d, d), nn.ReLU())
         # pointer
         self.W1 = nn.Linear(d, d, bias=False)
         self.W2 = nn.Linear(d, d)
@@ -163,11 +307,20 @@ class PointerNet(nn.Module):
         -> logits (B,J·M+1) with illegal = -inf, value (B,)"""
         B, J, _ = jobs.shape
         M = mach.shape[1]
-        x = torch.cat([self.job_in(jobs) + self.type_emb[0], self.mach_in(mach) + self.type_emb[1]], 1)
+        G = self.grid_len
+        tj = self.token(torch.cat([self.grid(jobs[..., :G]), jobs[..., G:]], -1))
+        tm = self.token(torch.cat([self.grid(mach), mach.new_zeros(B, M, JOB_EXTRA)], -1))
+        x = torch.cat([tj + self.type_emb[0], tm + self.type_emb[1]], 1)
         pad = torch.cat([~valid, torch.zeros(B, M, dtype=torch.bool, device=jobs.device)], 1)
-        h = self.enc(x, src_key_padding_mask=pad)
-        q, _ = self.glimpse(self.q0.expand(B, 1, self.d), h, h, key_padding_mask=pad)
-        q = q[:, 0]
+        if self.mixer == "transformer":
+            h = self.enc(x, src_key_padding_mask=pad)
+            q, _ = self.glimpse(self.q0.expand(B, 1, self.d), h, h, key_padding_mask=pad)
+            q = q[:, 0]
+        else:
+            h = x
+            for blk in self.blocks:
+                h = blk(h, ~pad)
+            q = self.pool(masked_pool(h, ~pad))
         hj, hm = h[:, :J], h[:, J:]
         u = self.v(torch.tanh(self.W1(hj) + self.W2(q)[:, None])).squeeze(-1)          # (B,J)
         pair = torch.einsum("bjd,bmd->bjm", self.W3(hj), self.W4(hm)) / math.sqrt(self.d)
@@ -178,14 +331,90 @@ class PointerNet(nn.Module):
     @classmethod
     def for_env(cls, env: SchedEnv, **kw) -> "PointerNet":
         d = env.dims
-        return cls(d.n_res * d.n_ticks + 3, d.n_res * d.n_ticks, **kw)
+        return cls(d.n_res, d.n_ticks, **kw)
+
+
+# Value transform (MuZero, Pohlen et al. 2018): the value head predicts
+# h(G) instead of the return G. With gamma near 1 returns span a wide range
+# (and cut-off penalties are large); h squashes them so the value loss stays
+# well scaled. evaluate_* undo it, so callers always see returns.
+VALUE_EPS = 1e-3
+
+
+def value_h(x):
+    if isinstance(x, torch.Tensor):
+        return torch.sign(x) * (torch.sqrt(x.abs() + 1) - 1) + VALUE_EPS * x
+    return math.copysign(math.sqrt(abs(x) + 1) - 1, x) + VALUE_EPS * x
+
+
+def value_h_inv(y: float) -> float:
+    e = VALUE_EPS
+    return math.copysign(((math.sqrt(1 + 4 * e * (abs(y) + 1 + e)) - 1) / (2 * e)) ** 2 - 1, y)
 
 
 @torch.no_grad()
+def evaluate_batch(net: PointerNet, obs_list: list[dict], masks: list[np.ndarray], device
+                   ) -> list[tuple[np.ndarray, float]]:
+    """Prior probabilities over actions and value (a return, h undone) for
+    several states in one forward pass.
+
+    Each state keeps only its occupied job slots (empty slots are masked out
+    of attention anyway, so the result is the same), padded to the largest
+    count in the batch; probabilities are scattered back to the full action
+    space. Fewer tokens and one call per batch: much faster than one full
+    call per state."""
+    feats = [featurize(o) for o in obs_list]
+    J, M = len(feats[0]["valid"]), len(feats[0]["mach"])
+    keeps = [np.flatnonzero(f["valid"]) for f in feats]
+    K = max(1, max(len(k) for k in keeps))  # >= 1 token so attention has a key
+    Fj = feats[0]["jobs"].shape[1]
+    subs, sub_masks = [], []
+    for f, k, mk in zip(feats, keeps, masks):
+        jobs = np.zeros((K, Fj), np.float32)
+        jobs[:len(k)] = f["jobs"][k]
+        valid = np.zeros(K, bool)
+        valid[:len(k)] = True
+        pm = np.zeros((K, M), bool)
+        pm[:len(k)] = mk[:-1].reshape(J, M)[k]
+        subs.append({"jobs": jobs, "mach": f["mach"], "valid": valid})
+        sub_masks.append(np.concatenate([pm.ravel(), mk[-1:]]))
+    logits, v = net(*collate(subs, sub_masks, device))
+    p = torch.softmax(logits, 1).cpu().numpy()
+    out = []
+    for i, (k, mk) in enumerate(zip(keeps, masks)):
+        full = np.zeros(len(mk), dtype=np.float32)
+        full[:-1].reshape(J, M)[k] = p[i, :-1].reshape(K, M)[:len(k)]
+        full[-1] = p[i, -1]
+        out.append((full, value_h_inv(float(v[i]))))
+    return out
+
+
 def evaluate_net(net: PointerNet, obs: dict, mask: np.ndarray, device) -> tuple[np.ndarray, float]:
-    """Prior probabilities over actions and value for one state."""
-    logits, v = net(*collate([featurize(obs)], [mask], device))
-    return torch.softmax(logits[0], 0).cpu().numpy(), float(v[0])
+    """Prior probabilities over actions and value (a return) for one state."""
+    return evaluate_batch(net, [obs], [mask], device)[0]
+
+
+def load_weights(net: PointerNet, state: dict, path) -> None:
+    """load_state_dict with a readable error for nets of another architecture."""
+    try:
+        net.load_state_dict(state)
+    except RuntimeError as e:
+        old = any(k.startswith(("job_in", "mach_in")) for k in state)
+        why = "it predates the shared grid encoder" if old else "its layers differ from this code's"
+        raise SystemExit(f"{path}: cannot load, {why}; retrain it or evaluate it with the commit it was trained on") from e
+
+
+def ppo_meta_path(model) -> Path:
+    return Path(model).with_suffix(".json")
+
+
+def read_ppo_meta(model) -> dict:
+    """Sidecar of a ppo.py model; refuses one written for other weights."""
+    meta = json.loads(ppo_meta_path(model).read_text())
+    want = meta.get("sha256")  # absent in models saved before it was recorded
+    if want and hashlib.sha256(Path(model).read_bytes()).hexdigest() != want:
+        raise SystemExit(f"{ppo_meta_path(model)} does not belong to {model} (checksum differs): copy both files of the same run")
+    return meta
 
 
 # ----------------------------------------------------------------------------- replay
@@ -238,10 +467,24 @@ def truncation_penalty(env, mult: float = 1.0) -> float:
         -mult * sum_j [ (now + dur_j) / dur_j + CUTOFF_CONST ]
 
     Without it, a policy that never places some job pays only 1/dur per tick
-    until the cut, which looks cheap and teaches it to starve jobs."""
+    until the cut, which looks cheap and teaches it to starve jobs.
+
+    With the makespan reward (-1 per tick) the same idea in its units: the
+    waiting jobs are run one after another after the cut, so each costs
+    dur_j + CUTOFF_CONST ticks.
+
+    Jobs still running at the cut are charged exactly what the reward would
+    still have taken from them until they finish (no constant: they were placed)."""
     raw = env.raw()
+    left, run_dur = env.running()
+    left = left.astype(np.float64)
     dur = np.maximum(raw["duration"][raw["valid"]].astype(np.float64), 1.0)
-    return -mult * float(np.sum((raw["now"] + dur) / dur + CUTOFF_CONST))
+    if env.reward == "makespan":
+        return -mult * float(np.sum(dur + CUTOFF_CONST) + left.max(initial=0.0))
+    if env.reward == "neg_in_system":  # completion time: placed at the cut, done dur later
+        age = raw["now"] - raw["arrival"][raw["valid"]].astype(np.float64)
+        return -mult * float(np.sum(age + dur + CUTOFF_CONST) + left.sum())
+    return -mult * float(np.sum((raw["now"] + dur) / dur + CUTOFF_CONST) + np.sum(left / run_dur))
 
 
 # ----------------------------------------------------------------------------- MCTS
@@ -254,6 +497,7 @@ class Node:
     terminal: bool = False
     n: int = 0
     w: float = 0.0
+    vl: int = 0                  # virtual visits of simulations still waiting for their leaf value
     children: dict[int, "Node"] = field(default_factory=dict)
 
     @property
@@ -283,64 +527,123 @@ class MCTS:
     def __init__(self, net: PointerNet, env_kw: dict, device="cpu", sims: int = 32, c_puct: float = 1.5,
                  gamma: float = 0.999, reward_scale: float = 10.0, dirichlet: float = 0.3,
                  noise_frac: float = 0.25, rng: np.random.Generator | None = None,
-                 trunc_penalty: float = 1.0):
+                 trunc_penalty: float = 1.0, batch: int = 8, rollout: str | None = None):
         """`env_kw`: the exact SchedEnv config of the episodes searched (required:
-        the search replays them on its own engine)."""
+        the search replays them on its own engine). `batch`: leaves evaluated
+        per network call (virtual loss spreads one batch over different
+        leaves); 1 = classic one-at-a-time search.
+        `rollout`: a built-in policy (e.g. "tetris"). A new leaf is then valued
+        by playing that policy to the end of the episode (its real discounted
+        return) instead of by the value head; the network still gives the
+        priors. Every leaf's value is then an achievable return, so the search
+        is policy improvement over the rollout policy: useful when the value
+        head was trained on a different episode size."""
         if sims < 1:
             raise ValueError("MCTS needs sims >= 1")
         self.net, self.device = net, device
         self.sims, self.c, self.gamma, self.scale = sims, c_puct, gamma, reward_scale
         self.dirichlet, self.noise_frac = dirichlet, noise_frac
         self.trunc_penalty = trunc_penalty
+        self.batch = max(1, batch)
+        self.root_value = 0.0  # search value of the last root (a return), for bootstrapped targets
         self.rng = rng or np.random.default_rng(0)
         self.rp = Replayer(env_kw)
+        self.rollout = rollout
 
-    def _expand(self, node: Node) -> float:
-        env = self.rp.env
-        obs, mask = env._obs(), env.action_masks()
-        p, v = evaluate_net(self.net, obs, mask, self.device)
+    def _rollout(self) -> float:
+        """Scaled discounted return of playing `self.rollout` from the
+        current state of the search env to the end (moves the env)."""
+        env, g, disc, done = self.rp.env, 0.0, 1.0, False
+        while not done:
+            _, r, term, cut, _ = env.step(env.policy_action(self.rollout))
+            if cut and not term and self.trunc_penalty:
+                r += truncation_penalty(env, self.trunc_penalty)
+            g += disc * r / self.scale
+            disc *= self.gamma
+            done = term or cut
+        return g
+
+    def _children(self, node: Node, p: np.ndarray, mask: np.ndarray) -> None:
         for a in np.flatnonzero(mask):
             node.children[int(a)] = Node(prior=float(p[a]))
-        return v
 
     def _select(self, node: Node, mm: MinMax) -> tuple[int, Node]:
-        sq = math.sqrt(max(1, node.n))
+        sq = math.sqrt(max(1, node.n + node.vl))
         best, best_s = None, -math.inf
         for a, ch in node.children.items():
             q = mm.norm(ch.reward / self.scale + self.gamma * ch.q()) if ch.n else 0.0
-            s = q + self.c * ch.prior * sq / (1 + ch.n)
+            s = q + self.c * ch.prior * sq / (1 + ch.n + ch.vl)
             if s > best_s:
                 best, best_s = (a, ch), s
         return best
 
+    def _backup(self, path: list[Node], g: float, mm: MinMax) -> None:
+        root = path[0]
+        for nd in reversed(path):
+            nd.n += 1
+            nd.vl -= 1
+            nd.w += g
+            if nd is not root:
+                mm.update(nd.reward / self.scale + self.gamma * nd.q())
+            g = nd.reward / self.scale + self.gamma * g
+
     def search(self, seed: int, prefix: list[int], expect: tuple, noise: bool) -> np.ndarray:
-        """Visit counts over actions at the state reached by `prefix`."""
+        """Visit counts over actions at the state reached by `prefix`.
+        Also sets `root_value` (mean search return at the root)."""
         root = Node(prior=1.0)
         mm = MinMax()
+        env = self.rp.env
         self.rp.restore(seed, prefix, expect)
-        self._expand(root)
+        mask = env.action_masks()
+        p, _ = evaluate_net(self.net, env._obs(), mask, self.device)
+        self._children(root, p, mask)
         if noise and len(root.children) > 1:
             eta = self.rng.dirichlet([self.dirichlet] * len(root.children))
             for e, ch in zip(eta, root.children.values()):
                 ch.prior = (1 - self.noise_frac) * ch.prior + self.noise_frac * e
-        for _ in range(self.sims):
-            self.rp.restore(seed, prefix)
-            node, path = root, [root]
-            while node.expanded and not node.terminal:
-                a, node = self._select(node, mm)
-                r, done, cut = self.rp.step(a)
-                if cut and self.trunc_penalty:
-                    r += truncation_penalty(self.rp.env, self.trunc_penalty)
-                node.reward, node.terminal = r, done
-                path.append(node)
-            g = 0.0 if node.terminal else self._expand(node)
-            for nd in reversed(path):
-                nd.n += 1
-                nd.w += g
-                if nd is not root:
-                    mm.update(nd.reward / self.scale + self.gamma * nd.q())
-                g = nd.reward / self.scale + self.gamma * g
-        counts = np.zeros(self.rp.env.dims.n_actions, dtype=np.float32)
+        done_sims = 0
+        while done_sims < self.sims:
+            k = min(self.batch, self.sims - done_sims)
+            done_sims += k
+            leaves: list[tuple[list[Node], Node]] = []    # to evaluate
+            obs, masks, waiting = [], [], {}            # waiting: id(leaf) -> index in leaves
+            later: list[tuple[list[Node], int]] = []    # paths ending at a leaf already in this batch
+            rvals: list[float] = []                     # rollout values of `leaves` (rollout mode)
+            for _ in range(k):
+                self.rp.restore(seed, prefix)
+                node, path = root, [root]
+                root.vl += 1
+                while node.expanded and not node.terminal and id(node) not in waiting:
+                    a, node = self._select(node, mm)
+                    r, done, cut = self.rp.step(a)
+                    if cut and self.trunc_penalty:
+                        r += truncation_penalty(env, self.trunc_penalty)
+                    node.reward, node.terminal = r, done
+                    node.vl += 1
+                    path.append(node)
+                if node.terminal:
+                    self._backup(path, 0.0, mm)
+                elif id(node) in waiting:
+                    later.append((path, waiting[id(node)]))
+                else:
+                    waiting[id(node)] = len(leaves)
+                    leaves.append((path, node))
+                    m = env.action_masks()
+                    obs.append({key: np.array(v, copy=True) for key, v in env._obs().items()})
+                    masks.append(m.copy())
+                    if self.rollout:
+                        rvals.append(self._rollout())
+            if leaves:
+                res = evaluate_batch(self.net, obs, masks, self.device)
+                if self.rollout:
+                    res = [(pl, rv) for (pl, _), rv in zip(res, rvals)]
+                for (path, leaf), (pl, v), m in zip(leaves, res, masks):
+                    self._children(leaf, pl, m)
+                    self._backup(path, v, mm)
+                for path, i in later:
+                    self._backup(path, res[i][1], mm)
+        self.root_value = root.q()
+        counts = np.zeros(env.dims.n_actions, dtype=np.float32)
         for a, ch in root.children.items():
             counts[a] = ch.n
         return counts
