@@ -256,6 +256,17 @@ export fn sim_now(sim: *const Sim) i64 {
     return sim.eng.now;
 }
 
+/// Jobs placed but not finished. Writes at most `cap` entries (ticks left to
+/// run, and duration) and returns how many are running.
+export fn sim_running(sim: *const Sim, left: [*]i64, dur: [*]u16, cap: usize) usize {
+    const run = sim.eng.runningJobs();
+    for (run[0..@min(run.len, cap)], 0..) |r, i| {
+        left[i] = r.finish() - sim.eng.now;
+        dur[i] = r.dur;
+    }
+    return run.len;
+}
+
 export fn sim_stats(sim: *const Sim, out: *SimStats) void {
     const s = sim.eng.stats;
     out.* = .{

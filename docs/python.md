@@ -108,7 +108,7 @@ and is treated as *wait* (`info["illegal"] = True`). Use
 ### Baselines at native speed
 
 ```python
-env.run_policy("sjf", seed=1000)    # fifo | fifo_strict | sjf | best_fit | tetris | tetris_srpt[:weight=2] | packer | random
+env.run_policy("sjf", seed=1000)    # fifo | fifo_strict | sjf | best_fit | tetris | tetris_srpt[:weight=2] | packer | area_first | sjf_tetris | sjf_best_fit | random
 ```
 
 runs a whole episode inside Zig with a built-in heuristic and returns the
@@ -280,6 +280,7 @@ declarations mirror them in [python/sched_env/_lib.py](../python/sched_env/_lib.
 | `sim_machines_ptr`, `sim_machine_head` | machine pool `[machine][res][m_stride]`; tick 0 is at `head` (moves with time) |
 | `sim_capacity_ptr` | `[n_machines][n_res]` capacities |
 | `sim_duration_ptr / sim_arrival_ptr` | per-slot metadata |
+| `sim_running(h, left, dur, cap)` | ticks left and duration of the running jobs (`env.running()`) |
 | `sim_now(h)`, `sim_stats(h, *SimStats)` | clock and episode statistics |
 | `sim_trace_open(h, path)`, `sim_trace_close(h)` | record events to a JSON Lines trace |
 | `sim_run_policy(h, name, seed, *SimStats)` | full episode with a built-in policy |

@@ -20,7 +20,8 @@ Fairness / reproducibility
 
 Metrics per episode (from the trace): average slowdown (wait + dur) / dur,
 average wait, makespan, total reward, jobs rejected (full pool, impossible)
-admitted jobs left unplaced, and episodes cut off at --max-ticks.
+admitted jobs left unplaced, and episodes cut off at --max-ticks. Jobs
+unplaced at the cut count as placed at that tick (a lower bound).
 Writes paper/out/eval.json and prints a mean ± std table.
 """
 
@@ -37,13 +38,14 @@ from pathlib import Path
 import numpy as np
 import torch
 
-from tournament import tournament_action
+from tournament import padded_action, tournament_action
 
 from ptrmcts import (REWARDS, WORKLOADS, EVAL_SEED_START, with_reward, MCTS, PointerNet, act_greedy, atomic_write, fingerprint, with_jobs,
-                     train_seed_range)
+                     train_seed_range, load_weights, read_ppo_meta)
 from sched_env import SchedEnv
 
-BUILTIN = ["fifo", "sjf", "best_fit", "tetris", "tetris_srpt", "packer", "random"]
+BUILTIN = ["fifo", "sjf", "best_fit", "tetris", "tetris_srpt", "packer",
+           "area_first", "sjf_tetris", "sjf_best_fit", "random"]
 
 
 def read_trace(path: Path) -> tuple[dict, dict]:
@@ -64,6 +66,16 @@ def read_trace(path: Path) -> tuple[dict, dict]:
     sd = [(p["t"] - p["arrival"] + p["dur"]) / p["dur"] for p in places]
     wait = [p["t"] - p["arrival"] for p in places]
     comp = [p["t"] - p["arrival"] + p["dur"] for p in places]
+    if done and done.get("truncated"):
+        # admitted jobs never placed: counted as if placed at the cut-off (a
+        # lower bound), or a policy that starves jobs would look better
+        placed = {p["id"] for p in places}
+        for k, v in work.items():
+            if v[1] is not None and k not in placed:
+                w = done["t"] - v[0]
+                wait.append(w)
+                comp.append(w + v[1])
+                sd.append((w + v[1]) / v[1])
     m = {"slowdown": float(np.mean(sd)) if sd else float("nan"),
          "wait": float(np.mean(wait)) if wait else float("nan"),
          "completion": float(np.mean(comp)) if comp else float("nan"),
@@ -140,7 +152,8 @@ def main():
     ap.add_argument("--jobs", type=int, default=None,
                     help="evaluate on this many jobs per episode; a PPO model trained on fewer job slots "
                          "picks actions by tournament (paper/tournament.py)")
-    ap.add_argument("--ppo", default=None, help="also evaluate a MaskablePPO model from ppo.py (.zip)")
+    ap.add_argument("--ppo", default=None, help="also evaluate a MaskablePPO model from ppo.py (.zip). Only load files you trust: "
+                         "the sb3 format can run code when opened")
     ap.add_argument("--device", default="cpu")
     ap.add_argument("--out", default="paper/out/eval.json")
     args = ap.parse_args()
@@ -167,13 +180,14 @@ def main():
             raise SystemExit(f"evaluation seeds {overlap[0]}.. were used in training ({used.start}..{used.stop - 1})")
     ppo_meta = None
     if args.ppo:
-        ppo_meta = json.loads(Path(args.ppo).with_suffix(".json").read_text())
+        ppo_meta = read_ppo_meta(args.ppo)
         lo, hi = ppo_meta["seeds"]
         overlap = [s for s in seeds if lo <= s < hi]
         if overlap:
             raise SystemExit(f"evaluation seeds {overlap[0]}.. were used in PPO training ({lo}..{hi - 1})")
-        if ck and args.jobs is None and ppo_meta["env"] != ck["env"]:
-            raise SystemExit("ptr checkpoint and PPO model were trained on different envs (pass --jobs)")
+        if ck and with_jobs(ppo_meta["env"], args.jobs) != with_jobs(ck["env"], args.jobs):
+            raise SystemExit("ptr checkpoint and PPO model were trained on different envs"
+                             + (" (pass --jobs if only the job count differs)" if args.jobs is None else " (not only in the job count)"))
     env_kw = with_jobs(ck["env"] if ck else ppo_meta["env"] if ppo_meta else with_reward(WORKLOADS[args.workload or "deeprm"], args.reward), args.jobs)
     # a policy that keeps choosing "wait" would otherwise never end the episode;
     # every job has arrived long before this, so the cap does not change the workload
@@ -183,7 +197,7 @@ def main():
     policies = {name: (lambda e, o, s, p, n=name: e.policy_action(n)) for name in args.policies.split(",") if name}
     if ck:
         net = PointerNet.for_env(env, **ck.get("net", {"d": ck["d_model"], "layers": 2})).to(device)
-        net.load_state_dict(ck["model"])
+        load_weights(net, ck["model"], args.checkpoint)
         net.eval()
         policies["ptr"] = lambda e, o, s, p: act_greedy(net, o, e.action_masks(), device)
         if args.sims:
@@ -196,8 +210,10 @@ def main():
         from sb3_contrib import MaskablePPO
         ppo = MaskablePPO.load(args.ppo, device=args.device)
         W = ppo_meta["env"]["max_jobs"]
-        if W >= env_kw["max_jobs"]:
-            policies["ppo"] = lambda e, o, s, p: int(ppo.predict(o, action_masks=e.action_masks(), deterministic=True)[0])
+        M = env.dims.n_machines
+        if W >= env_kw["max_jobs"]:  # fewer jobs than slots: the rest are empty
+            predict = lambda o, m: int(ppo.predict(o, action_masks=m, deterministic=True)[0])  # noqa: E731
+            policies["ppo"] = lambda e, o, s, p: padded_action(predict, o, e.action_masks(), W, M)
         else:  # trained on W job slots: tournament over groups of W
             from stable_baselines3.common.utils import obs_as_tensor
 
@@ -207,7 +223,6 @@ def main():
                     d = ppo.policy.get_distribution(t, action_masks=m[None])
                 return d.distribution.probs[0].cpu().numpy()
 
-            M = env.dims.n_machines
             policies[f"ppo_tour{W}"] = lambda e, o, s, p: tournament_action(probs, o, e.action_masks(), W, M)
 
     results = {name: [] for name in policies}

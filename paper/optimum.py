@@ -23,7 +23,7 @@ from pathlib import Path
 import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from ptrmcts import WORKLOADS, with_jobs, with_reward  # noqa: E402
+from ptrmcts import WORKLOADS, read_ppo_meta, with_jobs, with_reward  # noqa: E402
 from sched_env import SchedEnv  # noqa: E402
 
 EVAL_SEED_START = 10**12
@@ -151,7 +151,7 @@ def main():
     ppo = None
     if args.ppo:
         from sb3_contrib import MaskablePPO
-        meta = json.loads(Path(args.ppo).with_suffix(".json").read_text())
+        meta = read_ppo_meta(args.ppo)
         W = meta["env"]["max_jobs"]
         if W < args.jobs:
             raise SystemExit(f"the PPO model has {W} job slots, fewer than --jobs {args.jobs}")

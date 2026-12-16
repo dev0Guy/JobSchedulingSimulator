@@ -294,7 +294,7 @@ def main():
     pool = (mp.get_context("spawn").Pool(workers, _worker_init, (env_kw, net_kw, 1)) if workers > 1 else None)
     if pool is None:
         _worker_init(env_kw, net_kw, torch.get_num_threads())
-    best_state = copy.deepcopy(net.state_dict())
+    best_state, best_opt = copy.deepcopy(net.state_dict()), copy.deepcopy(opt.state_dict())
     best_score = greedy_score(env, net, gate_seeds, device, args.trunc_penalty) if gate_seeds else -float("inf")
     if gate_seeds:
         print(f"gate: initial greedy return {best_score:.2f} on {len(gate_seeds)} seeds")
@@ -332,8 +332,10 @@ def main():
             rec.update(gate=round(score, 2), best=round(max(score, best_score), 2), accepted=keep)
             if keep:
                 best_score, best_state = score, copy.deepcopy(net.state_dict())
+                best_opt = copy.deepcopy(opt.state_dict())
             else:  # reject: self-play next iteration from the best net again
                 net.load_state_dict(best_state)
+                opt.load_state_dict(copy.deepcopy(best_opt))  # Adam's moments too; copied, they are updated in place
         rec["sec"] = round(time.time() - t0, 1)
         log.append(rec)
         print(json.dumps(rec))

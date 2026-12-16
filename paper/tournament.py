@@ -42,6 +42,17 @@ def window_mask(mask: np.ndarray, idx, W: int, M: int, allow_wait: bool = True) 
     return m
 
 
+def padded_action(predict, obs: dict, mask: np.ndarray, W: int, M: int) -> int:
+    """Action of a policy with W job slots on an env with J <= W slots: the
+    missing slots are empty. `predict(obs, mask) -> action` over W·M+1."""
+    J = (len(mask) - 1) // M
+    if J == W:
+        return predict(obs, mask)
+    idx = np.arange(J)
+    a = predict(window_obs(obs, idx, W), window_mask(mask, idx, W, M))
+    return J * M if a == W * M else a  # wait is the last action
+
+
 def placeable(mask: np.ndarray, M: int) -> np.ndarray:
     """Job slots with at least one legal placement, in slot order."""
     return np.flatnonzero(mask[:-1].reshape(-1, M).any(1))

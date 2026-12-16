@@ -29,11 +29,13 @@ from __future__ import annotations
 
 import ctypes as C
 import hashlib
+import json
 import math
 import os
 import sys
 import tempfile
 from dataclasses import dataclass, field
+from pathlib import Path
 
 import numpy as np
 import torch
@@ -392,6 +394,29 @@ def evaluate_net(net: PointerNet, obs: dict, mask: np.ndarray, device) -> tuple[
     return evaluate_batch(net, [obs], [mask], device)[0]
 
 
+def load_weights(net: PointerNet, state: dict, path) -> None:
+    """load_state_dict with a readable error for nets of another architecture."""
+    try:
+        net.load_state_dict(state)
+    except RuntimeError as e:
+        old = any(k.startswith(("job_in", "mach_in")) for k in state)
+        why = "it predates the shared grid encoder" if old else "its layers differ from this code's"
+        raise SystemExit(f"{path}: cannot load, {why}; retrain it or evaluate it with the commit it was trained on") from e
+
+
+def ppo_meta_path(model) -> Path:
+    return Path(model).with_suffix(".json")
+
+
+def read_ppo_meta(model) -> dict:
+    """Sidecar of a ppo.py model; refuses one written for other weights."""
+    meta = json.loads(ppo_meta_path(model).read_text())
+    want = meta.get("sha256")  # absent in models saved before it was recorded
+    if want and hashlib.sha256(Path(model).read_bytes()).hexdigest() != want:
+        raise SystemExit(f"{ppo_meta_path(model)} does not belong to {model} (checksum differs): copy both files of the same run")
+    return meta
+
+
 # ----------------------------------------------------------------------------- replay
 
 
@@ -446,15 +471,20 @@ def truncation_penalty(env, mult: float = 1.0) -> float:
 
     With the makespan reward (-1 per tick) the same idea in its units: the
     waiting jobs are run one after another after the cut, so each costs
-    dur_j + CUTOFF_CONST ticks."""
+    dur_j + CUTOFF_CONST ticks.
+
+    Jobs still running at the cut are charged exactly what the reward would
+    still have taken from them until they finish (no constant: they were placed)."""
     raw = env.raw()
+    left, run_dur = env.running()
+    left = left.astype(np.float64)
     dur = np.maximum(raw["duration"][raw["valid"]].astype(np.float64), 1.0)
     if env.reward == "makespan":
-        return -mult * float(np.sum(dur + CUTOFF_CONST))
+        return -mult * float(np.sum(dur + CUTOFF_CONST) + left.max(initial=0.0))
     if env.reward == "neg_in_system":  # completion time: placed at the cut, done dur later
         age = raw["now"] - raw["arrival"][raw["valid"]].astype(np.float64)
-        return -mult * float(np.sum(age + dur + CUTOFF_CONST))
-    return -mult * float(np.sum((raw["now"] + dur) / dur + CUTOFF_CONST))
+        return -mult * float(np.sum(age + dur + CUTOFF_CONST) + left.sum())
+    return -mult * float(np.sum((raw["now"] + dur) / dur + CUTOFF_CONST) + np.sum(left / run_dur))
 
 
 # ----------------------------------------------------------------------------- MCTS

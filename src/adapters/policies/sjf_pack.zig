@@ -69,8 +69,11 @@ fn SjfTieBreak(
             var it = j.iter();
             while (it.next()) |s| {
                 if (best) |b| if (j.duration[s] > j.duration[b]) continue;
+                if (rules.knownBlocked(st, s)) continue;
+                var fits_any = false;
                 for (0..st.machines.n) |m| {
                     if (!rules.fitsNow(st, s, m)) continue;
+                    fits_any = true;
                     const sc = score({}, st, s, m);
                     if (best) |b| if (j.duration[s] == j.duration[b]) {
                         if (sc < best_score) continue;
@@ -80,6 +83,7 @@ fn SjfTieBreak(
                     best_m = m;
                     best_score = sc;
                 }
+                if (!fits_any) rules.markBlocked(st, s);
             }
             const s = best orelse return .wait;
             return .{ .place = .{ .slot = @intCast(s), .machine = @intCast(best_m) } };

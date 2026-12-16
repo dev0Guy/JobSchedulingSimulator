@@ -177,6 +177,17 @@ class SchedEnv(gym.Env):
                 "arrival": self._arrival.copy(), "valid": self._valid.astype(bool),
                 "now": self._lib.sim_now(self._h)}
 
+    def running(self) -> tuple[np.ndarray, np.ndarray]:
+        """Jobs placed but not finished: (ticks left to run, duration)."""
+        n = 8
+        while True:
+            left, dur = np.zeros(n, np.int64), np.zeros(n, np.uint16)
+            k = self._lib.sim_running(self._h, left.ctypes.data_as(C.POINTER(C.c_int64)),
+                                      dur.ctypes.data_as(C.POINTER(C.c_uint16)), n)
+            if k <= n:
+                return left[:k], dur[:k]
+            n = k
+
     def _obs(self) -> dict[str, np.ndarray]:
         self._lib.sim_slot_valid(self._h, self._valid.ctypes.data)
         now = self._lib.sim_now(self._h)

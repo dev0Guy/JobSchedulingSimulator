@@ -193,6 +193,7 @@ If any check fails, the script exits with an error.
 
 Other safeguards:
 - Checkpoints are loaded with `weights_only=True`, so loading one cannot run code.
+  PPO models (`.zip`, sb3 format) have no such protection: only evaluate files you trust.
 - Outputs are written atomically.
 - During search, every replay is checked against a hash of the full state: each machine's free capacity, plus each waiting job's grid, duration and arrival tick.
 

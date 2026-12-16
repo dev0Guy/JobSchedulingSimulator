@@ -21,7 +21,8 @@ pub fn generator(arena: std.mem.Allocator, io: std.Io, s: Spec) !ports.UsageGene
         const dem = try s.range(Elem, "demand", 0, 30);
         const short = try s.range(u16, "short", 1, 1);
         const short_prob = try s.float("short_prob", 0);
-        if (short_prob < 0 or short_prob > 1) return error.InvalidArgs;
+        // written so that NaN fails too
+        if (!(short_prob >= 0 and short_prob <= 1)) return error.InvalidArgs;
         g.* = .{
             .short_min = short[0],
             .short_max = short[1],
@@ -107,6 +108,17 @@ fn loadPsplib(arena: std.mem.Allocator, io: std.Io, path: []const u8, acts: *std
         n_ren = @min(n_ren, r);
     }
     return n_ren;
+}
+
+test "random spec rejects short_prob outside 0..1, NaN included" {
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    for ([_][]const u8{ "nan", "-0.1", "1.1", "inf" }) |v| {
+        const spec = try std.fmt.allocPrint(arena, "random:short_prob={s}", .{v});
+        try std.testing.expectError(error.InvalidArgs, generator(arena, std.testing.io, try cli.Spec.parse(arena, "--machines", spec)));
+    }
+    _ = try generator(arena, std.testing.io, try cli.Spec.parse(arena, "--machines", "random:short_prob=0.5"));
 }
 
 test "psplib spec loads a file and a directory" {

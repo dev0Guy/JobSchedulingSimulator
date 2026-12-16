@@ -102,6 +102,16 @@ def test_pointer_net_shared_grid_encoder():
     # one encoder for both: the same grid gives the same embedding
     g = torch.rand(1, 1, d.n_res * d.n_ticks)
     assert torch.equal(net.grid(g), net.grid(g.clone()))
+    # both paths go through it, and nothing else encodes grids
+    shapes = []
+    hook = net.grid.register_forward_hook(lambda m, i, o: shapes.append(tuple(i[0].shape)))
+    G, J, M = d.n_res * d.n_ticks, d.max_jobs, d.n_machines
+    with torch.no_grad():
+        net(torch.rand(1, J, G + JOB_EXTRA), torch.rand(1, M, G), torch.ones(1, J, dtype=torch.bool),
+            torch.ones(1, J * M + 1, dtype=torch.bool))
+    hook.remove()
+    assert shapes == [(1, J, G), (1, M, G)]
+    assert sum(type(m).__name__ == "GridEncoder" for m in net.modules()) == 1
     assert not any("job_in" in k or "mach_in" in k for k, _ in net.named_parameters())
     # logits cover every (job, machine) pair + wait; jobs are a set
     f = featurize(obs)
@@ -405,7 +415,8 @@ def test_completion_reward_return_is_minus_total_completion_time(tmp_path):
 def test_completion_cutoff_penalty_charges_age_plus_duration():
     from ptrmcts import CUTOFF_CONST, WORKLOADS, truncation_penalty, with_jobs, with_reward
     from sched_env import SchedEnv
-    env = SchedEnv(**{**with_reward(with_jobs(WORKLOADS["packing_small"], 4), "completion"), "max_ticks": 3})
+    # online arrivals, so age (now - arrival) differs from now
+    env = SchedEnv(**{**with_reward(with_jobs(WORKLOADS["deeprm"], 12), "completion"), "max_ticks": 15})
     env.reset(seed=0)
     done = False
     while not done:  # only wait: every job is still waiting at the cut
@@ -414,7 +425,8 @@ def test_completion_cutoff_penalty_charges_age_plus_duration():
     raw = env.raw()
     v = raw["valid"]
     want = -np.sum(raw["now"] - raw["arrival"][v] + raw["duration"][v] + CUTOFF_CONST)
-    assert v.sum() == 4 and truncation_penalty(env) == pytest.approx(want)
+    assert len(set(raw["arrival"][v])) > 1 and raw["arrival"][v].max() > 0
+    assert truncation_penalty(env) == pytest.approx(want)
     env.close()
 
 
@@ -437,3 +449,94 @@ def test_pooled_encoder_keeps_size_and_permutation_equivariance():
     l2, v2 = net(jobs[:, perm], mach, valid, mask)
     assert torch.allclose(l1[0, :-1].reshape(J, M)[perm], l2[0, :-1].reshape(J, M), atol=1e-5)
     assert torch.allclose(v1, v2, atol=1e-5)
+
+
+@pytest.mark.parametrize("reward", ["completion", "makespan", "slowdown"])
+def test_cutoff_penalty_charges_running_jobs_what_they_still_owe(reward):
+    from ptrmcts import WORKLOADS, truncation_penalty, with_jobs, with_reward
+    from sched_env import SchedEnv
+    kw = with_reward(with_jobs(WORKLOADS["packing_mixed"], 2), reward)
+    total = []
+    for max_ticks in (2000, 1):  # to the end / cut while jobs run
+        env = SchedEnv(**{**kw, "max_ticks": max_ticks})
+        env.reset(seed=3)
+        ret, done = 0.0, False
+        while not done:
+            _, r, term, cut, _ = env.step(env.policy_action("fifo"))
+            ret += r
+            done = term or cut
+        if cut:
+            assert not env.raw()["valid"].any() and len(env.running()[0]) > 0
+            ret += truncation_penalty(env)
+        total.append(ret)
+        env.close()
+    assert total[0] == pytest.approx(total[1])
+
+
+def test_completion_counts_jobs_left_unplaced_at_the_cut(tmp_path):
+    import evaluate
+    from ptrmcts import WORKLOADS, with_jobs
+    from sched_env import SchedEnv
+    env = SchedEnv(**{**with_jobs(WORKLOADS["packing"], 4), "max_ticks": 30})
+    m, _ = evaluate.run(env, 0, lambda e, o, s, p: e.action_space.n - 1, tmp_path / "t.jsonl")
+    assert m["wait"] == 30 and m["completion"] == 35 and m["slowdown"] == 7  # 5-tick jobs
+    env.close()
+
+
+def test_padded_action_maps_back_to_the_small_env():
+    from tournament import padded_action
+    J, W, M = 3, 5, 2
+    obs = {"machines": np.zeros((M, 2, 4)), "jobs": np.ones((J, 2, 4)), "valid": np.ones(J),
+           "wait": np.zeros(J), "age": np.zeros(J)}
+    mask = np.array([1, 0, 1, 1, 0, 1, 1], bool)
+
+    def check(ret):
+        def predict(o, m):
+            assert o["jobs"].shape[0] == W and o["valid"].tolist() == [1, 1, 1, 0, 0]
+            assert m.tolist() == [True, False, True, True, False, True] + [False] * 4 + [True]
+            return ret
+        return predict
+    assert padded_action(check(5), obs, mask, W, M) == 5        # job 2 on machine 1
+    assert padded_action(check(W * M), obs, mask, W, M) == J * M  # wait
+
+
+def test_ppo_smaller_jobs_and_mismatched_sidecar(tmp_path, monkeypatch):
+    pytest.importorskip("sb3_contrib")
+    import evaluate
+    import json
+    import ppo
+    out = tmp_path / "m.zip"
+    monkeypatch.setattr(sys, "argv", ["ppo.py", "--workload", "packing_small", "--jobs", "6", "--steps", "16", "--envs", "1",
+                                      "--n-steps", "16", "--batch", "8", "--epochs", "1", "--out", str(out)])
+    ppo.main()
+    ev = ["evaluate.py", "--ppo", str(out), "--jobs", "4", "--episodes", "1", "--policies", "sjf", "--out", str(tmp_path / "e.json")]
+    monkeypatch.setattr(sys, "argv", ev)
+    evaluate.main()
+    assert json.loads((tmp_path / "e.json").read_text())["episodes"]["ppo"][0]["unplaced"] == 0
+    out.write_bytes(out.read_bytes() + b"x")  # weights of another run
+    with pytest.raises(SystemExit, match="does not belong"):
+        evaluate.main()
+
+
+def test_old_architecture_checkpoint_gets_a_clear_error():
+    import torch
+    from ptrmcts import PointerNet, load_weights
+    with pytest.raises(SystemExit, match="predates the shared grid encoder"):
+        load_weights(PointerNet(2, 20), {"job_in.weight": torch.zeros(1)}, "old.pt")
+
+
+def test_rejected_iteration_restores_the_optimizer(tmp_path, monkeypatch):
+    import train
+    seen = []
+    real = train.fit
+
+    def spy(net, opt, *a, **k):
+        seen.append([float(s["step"]) for s in opt.state_dict()["state"].values()])
+        return real(net, opt, *a, **k)
+    monkeypatch.setattr(train, "fit", spy)
+    monkeypatch.setattr(train, "greedy_score", lambda *a: -1.0)  # reject every iteration
+    monkeypatch.setattr(sys, "argv", ["train.py", "--workload", "packing", "--jobs", "5", "--iters", "3", "--episodes", "1",
+                                      "--sims", "2", "--bc-episodes", "2", "--bc-epochs", "1", "--updates", "1",
+                                      "--batch", "8", "--out", str(tmp_path / "p.pt")])
+    train.main()
+    assert len(seen) == 3 and seen[0] and seen[0] == seen[1] == seen[2]

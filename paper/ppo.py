@@ -20,6 +20,7 @@ evaluate.py can check.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 from pathlib import Path
 
@@ -29,7 +30,7 @@ import torch
 from sb3_contrib.common.maskable.distributions import MaskableCategoricalDistribution
 from sb3_contrib.common.maskable.policies import MaskableActorCriticPolicy
 
-from ptrmcts import REWARDS, TRAIN_SEED_BLOCK, WORKLOADS, with_reward, PointerNet, env_config, with_jobs, train_seed_range, truncation_penalty
+from ptrmcts import REWARDS, TRAIN_SEED_BLOCK, WORKLOADS, with_reward, PointerNet, env_config, with_jobs, train_seed_range, truncation_penalty, atomic_write, ppo_meta_path
 from sched_env import SchedEnv
 
 
@@ -111,6 +112,20 @@ class TrainEnv(gym.Wrapper):
         return self.env.action_masks()
 
 
+def save_model(model, out: Path, meta: dict) -> None:
+    """Each file is written whole (temp file + rename). Two files cannot be
+    replaced in one step, so the sidecar records the model's checksum and
+    read_ppo_meta refuses a pair that does not match."""
+    out.parent.mkdir(parents=True, exist_ok=True)
+
+    def write(tmp):
+        model.save(tmp)
+        meta["sha256"] = hashlib.sha256(Path(tmp).read_bytes()).hexdigest()
+
+    atomic_write(out, write)
+    atomic_write(ppo_meta_path(out), lambda p: Path(p).write_text(json.dumps(meta, indent=1)))
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--steps", type=int, default=5_000_000, help="total environment steps")
@@ -176,10 +191,9 @@ def main():
         policy_kwargs=pkw, seed=args.seed, device=args.device, verbose=1)
     model.learn(total_timesteps=args.steps)
     out = Path(args.out)
-    out.parent.mkdir(parents=True, exist_ok=True)
-    model.save(out)
-    meta = {"env": env_kw, "args": vars(args), "seeds": [seeds.start, seeds.stop]}
-    out.with_suffix(".json").write_text(json.dumps(meta, indent=1))
+    if not out.suffix:
+        out = out.with_suffix(".zip")
+    save_model(model, out, {"env": env_kw, "args": vars(args), "seeds": [seeds.start, seeds.stop]})
     print("saved", out)
 
 
