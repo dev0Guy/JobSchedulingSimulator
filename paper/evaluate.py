@@ -40,7 +40,7 @@ import torch
 
 from tournament import padded_action, tournament_action
 
-from ptrmcts import (REWARDS, WORKLOADS, EVAL_SEED_START, with_reward, MCTS, PointerNet, act_greedy, atomic_write, fingerprint, with_jobs,
+from ptrmcts import (REWARDS, WORKLOADS, EVAL_SEED_START, with_reward, MCTS, PointerNet, act_greedy, atomic_write, fingerprint, with_jobs, with_machines,
                      train_seed_range, load_weights, read_ppo_meta)
 from sched_env import SchedEnv
 
@@ -152,14 +152,16 @@ def main():
     ap.add_argument("--jobs", type=int, default=None,
                     help="evaluate on this many jobs per episode; a PPO model trained on fewer job slots "
                          "picks actions by tournament (paper/tournament.py)")
+    ap.add_argument("--machines", type=int, default=None,
+                    help="heuristics only: number of machines (a model brings its own)")
     ap.add_argument("--ppo", default=None, help="also evaluate a MaskablePPO model from ppo.py (.zip). Only load files you trust: "
                          "the sb3 format can run code when opened")
     ap.add_argument("--device", default="cpu")
     ap.add_argument("--out", default="paper/out/eval.json")
     args = ap.parse_args()
 
-    if (args.workload or args.reward) and (args.checkpoint or args.ppo):
-        ap.error("--workload/--reward are for heuristics only: a model is evaluated on the env it was trained on")
+    if (args.workload or args.reward or args.machines is not None) and (args.checkpoint or args.ppo):
+        ap.error("--workload/--reward/--machines are for heuristics only: a model is evaluated on the env it was trained on")
 
     random.seed(0)
     np.random.seed(0)
@@ -188,7 +190,7 @@ def main():
         if ck and with_jobs(ppo_meta["env"], args.jobs) != with_jobs(ck["env"], args.jobs):
             raise SystemExit("ptr checkpoint and PPO model were trained on different envs"
                              + (" (pass --jobs if only the job count differs)" if args.jobs is None else " (not only in the job count)"))
-    env_kw = with_jobs(ck["env"] if ck else ppo_meta["env"] if ppo_meta else with_reward(WORKLOADS[args.workload or "deeprm"], args.reward), args.jobs)
+    env_kw = with_jobs(ck["env"] if ck else ppo_meta["env"] if ppo_meta else with_machines(with_reward(WORKLOADS[args.workload or "deeprm"], args.reward), args.machines), args.jobs)
     # a policy that keeps choosing "wait" would otherwise never end the episode;
     # every job has arrived long before this, so the cap does not change the workload
     env_kw["max_ticks"] = env_kw.get("max_ticks") or args.max_ticks

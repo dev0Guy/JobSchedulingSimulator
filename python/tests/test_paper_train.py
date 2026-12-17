@@ -540,3 +540,27 @@ def test_rejected_iteration_restores_the_optimizer(tmp_path, monkeypatch):
                                       "--batch", "8", "--out", str(tmp_path / "p.pt")])
     train.main()
     assert len(seen) == 3 and seen[0] and seen[0] == seen[1] == seen[2]
+
+
+def test_with_machines_two_full_machines_equal_lengths_at_tick_0():
+    from ptrmcts import WORKLOADS, with_jobs, with_machines
+    from sched_env import SchedEnv
+    kw = with_jobs(WORKLOADS["packing_small"], 20)
+    assert with_machines(kw, None) == kw
+    ends = {}
+    for m in (1, 2):
+        env = SchedEnv(**with_machines(kw, m))
+        obs, _ = env.reset(seed=3)
+        assert env.dims.n_machines == m and env.dims.n_actions == 20 * m + 1
+        raw = env.raw()
+        assert raw["valid"].sum() == 20 and set(raw["duration"][raw["valid"]]) == {5}
+        assert (obs["machines"] == obs["machines"].max()).all()  # every machine has the full capacity
+        done = False
+        while not done:
+            _, _, term, trunc, info = env.step(env.policy_action("tetris"))
+            done = term or trunc
+        ends[m] = info["stats"]["makespan"]
+        env.close()
+    assert ends[2] < ends[1]
+    with pytest.raises(ValueError):
+        with_machines(kw, 0)

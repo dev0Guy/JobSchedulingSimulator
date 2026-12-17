@@ -53,6 +53,10 @@ ticks, uniform) with probability 0.5 and 5 ticks otherwise
 (`random:...,short=1-4,short_prob=0.5`). Job order now matters too: with
 `--reward completion` sjf beats tetris (14.4 vs 20.8 ticks per job, 20 jobs).
 
+`--machines 2` gives the workload two identical machines (default 1). It is a
+flag of `ppo.py`, and of `evaluate.py` for heuristics only: a model brings its
+own machine count.
+
 `ppo.py --jobs 100 --jobs-min 20` keeps 100 job slots but draws each
 episode's job count uniformly in 20..100 (`batch:n=20-100`, seeded, batch
 workloads only), so the model also sees partly empty queues. That is what

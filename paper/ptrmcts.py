@@ -166,6 +166,18 @@ def with_jobs(env_kw: dict, n: int | None, n_min: int | None = None) -> dict:
     return {**env_kw, "jobs": f"{kind}:" + ",".join(f"{k}={v}" for k, v in kv.items()), "max_jobs": n}
 
 
+def with_machines(env_kw: dict, n: int | None) -> dict:
+    """env_kw with n machines, each with the workload's full capacity (unchanged if n is None)."""
+    if n is None:
+        return dict(env_kw)
+    if n < 1:
+        raise ValueError(f"--machines must be at least 1 (got {n})")
+    kind, _, params = env_kw["machines"].partition(":")
+    kv = dict(p.split("=") for p in params.split(",") if p)
+    kv["n"] = str(n)
+    return {**env_kw, "machines": f"{kind}:" + ",".join(f"{k}={v}" for k, v in kv.items())}
+
+
 def make_env(**overrides) -> SchedEnv:
     return SchedEnv(**{**ENV_KW, **overrides})
 

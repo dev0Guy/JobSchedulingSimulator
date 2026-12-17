@@ -30,7 +30,7 @@ import torch
 from sb3_contrib.common.maskable.distributions import MaskableCategoricalDistribution
 from sb3_contrib.common.maskable.policies import MaskableActorCriticPolicy
 
-from ptrmcts import REWARDS, TRAIN_SEED_BLOCK, WORKLOADS, with_reward, PointerNet, env_config, with_jobs, train_seed_range, truncation_penalty, atomic_write, ppo_meta_path
+from ptrmcts import REWARDS, TRAIN_SEED_BLOCK, WORKLOADS, with_reward, PointerNet, env_config, with_jobs, with_machines, train_seed_range, truncation_penalty, atomic_write, ppo_meta_path
 from sched_env import SchedEnv
 
 
@@ -161,6 +161,7 @@ def main():
                     help="jobs per episode (= job slots); evaluate on more with evaluate.py --jobs (tournament)")
     ap.add_argument("--jobs-min", type=int, default=None,
                     help="random job count per episode, uniform in jobs-min..jobs (batch workloads); slots stay --jobs")
+    ap.add_argument("--machines", type=int, default=None, help="number of machines (default: the workload's, 1)")
     ap.add_argument("--seed", type=int, default=1, help="training seed block (seed·10⁶ ...)")
     ap.add_argument("--device", default="auto")
     ap.add_argument("--out", default="paper/out/ppo.zip")
@@ -169,7 +170,7 @@ def main():
     from sb3_contrib import MaskablePPO
     from stable_baselines3.common.vec_env import DummyVecEnv, VecNormalize
 
-    env_kw = with_reward(with_jobs(env_config(args.psplib, args.workload), args.jobs, args.jobs_min), args.reward)
+    env_kw = with_reward(with_machines(with_jobs(env_config(args.psplib, args.workload), args.jobs, args.jobs_min), args.machines), args.reward)
     seeds = train_seed_range(args.seed, TRAIN_SEED_BLOCK)
     venv = DummyVecEnv([
         (lambda i=i: TrainEnv(env_kw, seeds, i, args.envs, args.reward_scale, args.trunc_penalty))
