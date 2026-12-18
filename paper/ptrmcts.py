@@ -88,7 +88,13 @@ WORKLOADS["packing_small"] = {**WORKLOADS["packing"],
 # instead of 5), so the order of jobs matters as well as the packing.
 WORKLOADS["packing_mixed"] = {**WORKLOADS["packing"],
                               "machines": "random:n=1,caps=100/100,dur=5-5,short=1-4,short_prob=0.5,demand=15-55"}
-BC_TEACHER = {"deeprm": "sjf", "packing": "tetris", "packing_small": "tetris", "packing_mixed": "tetris"}  # default teacher per workload
+# online_fixed: packing_small machines and jobs (every job 5 ticks, demand
+# 15-55%), but jobs arrive over time (Poisson, rate 0.8 jobs/tick; change it
+# with --rate), with the completion reward.
+WORKLOADS["online_fixed"] = {**WORKLOADS["packing_small"], "jobs": f"poisson:n={N_JOBS},rate=0.8",
+                             "reward": "neg_in_system"}
+BC_TEACHER = {"deeprm": "sjf", "packing": "tetris", "packing_small": "tetris", "packing_mixed": "tetris",
+              "online_fixed": "tetris"}  # default teacher per workload
 
 # Seed ranges: training and evaluation never share a workload.
 EVAL_SEED_START = 10**12  # training uses seed·10⁶ + episode
@@ -176,6 +182,18 @@ def with_machines(env_kw: dict, n: int | None) -> dict:
     kv = dict(p.split("=") for p in params.split(",") if p)
     kv["n"] = str(n)
     return {**env_kw, "machines": f"{kind}:" + ",".join(f"{k}={v}" for k, v in kv.items())}
+
+
+def with_rate(env_kw: dict, rate: float | None) -> dict:
+    """env_kw with Poisson arrivals at `rate` jobs per tick (unchanged if rate is None)."""
+    if rate is None:
+        return dict(env_kw)
+    kind, _, params = env_kw["jobs"].partition(":")
+    if kind != "poisson" or not rate > 0:
+        raise ValueError(f"--rate needs Poisson arrivals and rate > 0 (got {kind}, {rate})")
+    kv = dict(p.split("=") for p in params.split(",") if p)
+    kv["rate"] = repr(float(rate))
+    return {**env_kw, "jobs": "poisson:" + ",".join(f"{k}={v}" for k, v in kv.items())}
 
 
 def make_env(**overrides) -> SchedEnv:

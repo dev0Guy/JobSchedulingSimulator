@@ -57,6 +57,11 @@ ticks, uniform) with probability 0.5 and 5 ticks otherwise
 flag of `ppo.py`, and of `evaluate.py` for heuristics only: a model brings its
 own machine count.
 
+`--workload online_fixed` uses packing_small's jobs (all 5 ticks, demand
+15-55%) but they arrive over time (Poisson, `--rate 0.8` jobs per tick by
+default), with the completion reward. `--rate` is a flag of `ppo.py`, and of
+`evaluate.py` for heuristics only.
+
 `ppo.py --jobs 100 --jobs-min 20` keeps 100 job slots but draws each
 episode's job count uniformly in 20..100 (`batch:n=20-100`, seeded, batch
 workloads only), so the model also sees partly empty queues. That is what

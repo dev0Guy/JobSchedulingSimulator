@@ -564,3 +564,26 @@ def test_with_machines_two_full_machines_equal_lengths_at_tick_0():
     assert ends[2] < ends[1]
     with pytest.raises(ValueError):
         with_machines(kw, 0)
+
+
+def test_online_fixed_workload_and_rate():
+    from ptrmcts import WORKLOADS, with_jobs, with_machines, with_rate
+    from sched_env import SchedEnv
+    kw = with_machines(with_jobs(WORKLOADS["online_fixed"], 30), 2)
+    arrivals = {}
+    for rate in (0.5, 2.0):
+        env = SchedEnv(**with_rate(kw, rate))
+        env.reset(seed=4)
+        seen, done = {}, False
+        while not done:
+            raw = env.raw()
+            for d, a in zip(raw["duration"][raw["valid"]], raw["arrival"][raw["valid"]]):
+                assert d == 5
+                seen[int(a)] = True
+            _, _, term, trunc, _ = env.step(env.policy_action("sjf"))
+            done = term or trunc
+        arrivals[rate] = max(seen)
+        env.close()
+    assert arrivals[0.5] > arrivals[2.0] > 0  # jobs arrive over time, faster at a higher rate
+    with pytest.raises(ValueError):
+        with_rate(WORKLOADS["packing_small"], 1.0)

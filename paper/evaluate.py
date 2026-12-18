@@ -40,7 +40,7 @@ import torch
 
 from tournament import padded_action, tournament_action
 
-from ptrmcts import (REWARDS, WORKLOADS, EVAL_SEED_START, with_reward, MCTS, PointerNet, act_greedy, atomic_write, fingerprint, with_jobs, with_machines,
+from ptrmcts import (REWARDS, WORKLOADS, EVAL_SEED_START, with_reward, MCTS, PointerNet, act_greedy, atomic_write, fingerprint, with_jobs, with_machines, with_rate,
                      train_seed_range, load_weights, read_ppo_meta)
 from sched_env import SchedEnv
 
@@ -146,7 +146,7 @@ def main():
     ap.add_argument("--max-ticks", type=int, default=2000,
                     help="end (truncate) an episode after this many ticks; counted in the 'truncated' column")
     ap.add_argument("--workload", choices=list(WORKLOADS), default=None,
-                    help="heuristics only (a model brings its own env). deeprm: Poisson arrivals, slowdown reward; packing: equal-length jobs all at tick 0, makespan reward; packing_small: same, demand 15-55%%; packing_mixed: packing_small with half the jobs 1-4 ticks")
+                    help="heuristics only (a model brings its own env). deeprm: Poisson arrivals, slowdown reward; packing: equal-length jobs all at tick 0, makespan reward; packing_small: same, demand 15-55%%; packing_mixed: packing_small with half the jobs 1-4 ticks; online_fixed: packing_small jobs (5 ticks) arriving by Poisson, completion reward")
     ap.add_argument("--reward", choices=list(REWARDS), default=None,
                     help="heuristics only: override the workload's reward (a model brings its own)")
     ap.add_argument("--jobs", type=int, default=None,
@@ -154,14 +154,16 @@ def main():
                          "picks actions by tournament (paper/tournament.py)")
     ap.add_argument("--machines", type=int, default=None,
                     help="heuristics only: number of machines (a model brings its own)")
+    ap.add_argument("--rate", type=float, default=None,
+                    help="heuristics only: Poisson arrivals per tick (a model brings its own)")
     ap.add_argument("--ppo", default=None, help="also evaluate a MaskablePPO model from ppo.py (.zip). Only load files you trust: "
                          "the sb3 format can run code when opened")
     ap.add_argument("--device", default="cpu")
     ap.add_argument("--out", default="paper/out/eval.json")
     args = ap.parse_args()
 
-    if (args.workload or args.reward or args.machines is not None) and (args.checkpoint or args.ppo):
-        ap.error("--workload/--reward/--machines are for heuristics only: a model is evaluated on the env it was trained on")
+    if (args.workload or args.reward or args.machines is not None or args.rate is not None) and (args.checkpoint or args.ppo):
+        ap.error("--workload/--reward/--machines/--rate are for heuristics only: a model is evaluated on the env it was trained on")
 
     random.seed(0)
     np.random.seed(0)
@@ -190,7 +192,7 @@ def main():
         if ck and with_jobs(ppo_meta["env"], args.jobs) != with_jobs(ck["env"], args.jobs):
             raise SystemExit("ptr checkpoint and PPO model were trained on different envs"
                              + (" (pass --jobs if only the job count differs)" if args.jobs is None else " (not only in the job count)"))
-    env_kw = with_jobs(ck["env"] if ck else ppo_meta["env"] if ppo_meta else with_machines(with_reward(WORKLOADS[args.workload or "deeprm"], args.reward), args.machines), args.jobs)
+    env_kw = with_jobs(ck["env"] if ck else ppo_meta["env"] if ppo_meta else with_rate(with_machines(with_reward(WORKLOADS[args.workload or "deeprm"], args.reward), args.machines), args.rate), args.jobs)
     # a policy that keeps choosing "wait" would otherwise never end the episode;
     # every job has arrived long before this, so the cap does not change the workload
     env_kw["max_ticks"] = env_kw.get("max_ticks") or args.max_ticks
