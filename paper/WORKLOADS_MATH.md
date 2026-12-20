@@ -39,12 +39,12 @@ a_j = \lfloor T_j \rfloor
 ```math
 d_j =
 \begin{cases}
-U\lbrace 1,2,3\rbrace  & \text{with probability } p = 0.8 \quad\text{(short job)}\\[2pt]
-U\lbrace 10,\dots,15\rbrace  & \text{with probability } 1-p = 0.2 \quad\text{(long job)}
+U\lbrace1,2,3\rbrace & \text{with probability } p = 0.8 \quad\text{(short job)}\\[2pt]
+U\lbrace10,\dots,15\rbrace & \text{with probability } 1-p = 0.2 \quad\text{(long job)}
 \end{cases}
 ```
 
-$U\lbrace \cdot\rbrace $ is a uniform draw over the listed integers. The expected duration is
+U{·} is a uniform draw over the listed integers. The expected duration is
 ```math
 \mathbb{E}[d] = 0.8\cdot 2 + 0.2\cdot 12.5 = 4.1 \text{ ticks}
 ```
@@ -53,15 +53,15 @@ $U\lbrace \cdot\rbrace $ is a uniform draw over the listed integers. The expecte
 
 Each job first picks its dominant resource:
 ```math
-k_j \sim U\lbrace 0,\dots,R-1\rbrace 
+k_j \sim U\lbrace0,\dots,R-1\rbrace
 ```
 
 Then, for each resource $r$:
 ```math
 u_{j,r} =
 \begin{cases}
-\operatorname{round}\big(C\cdot(0.25 + 0.25\,X_{j,r})\big) \in [25, 50] & r = k_j \quad\text{(dominant)}\\[2pt]
-\operatorname{round}\big(C\cdot(0.05 + 0.05\,X_{j,r})\big) \in [5, 10] & r \ne k_j
+\mathrm{round}\big(C\cdot(0.25 + 0.25\,X_{j,r})\big) \in [25, 50] & r = k_j \quad\text{(dominant)}\\[2pt]
+\mathrm{round}\big(C\cdot(0.05 + 0.05\,X_{j,r})\big) \in [5, 10] & r \ne k_j
 \end{cases}
 \qquad X_{j,r}\sim U[0,1)
 ```
@@ -94,7 +94,7 @@ The completion time of job $j$ is
 
 The reward at each tick is minus the number of jobs that have arrived but not finished:
 ```math
-r_t = -\,\big|\lbrace \, j : a_j \le t < s_j + d_j \,\rbrace \big|
+r_t = -\,\big|\lbrace\, j : a_j \le t < s_j + d_j \,\rbrace\big|
 ```
 
 So the episode return is
