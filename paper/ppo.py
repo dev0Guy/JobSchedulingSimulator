@@ -155,7 +155,7 @@ def main():
     ap.add_argument("--reward-scale", type=float, default=10.0)
     ap.add_argument("--trunc-penalty", type=float, default=1.0)
     ap.add_argument("--workload", choices=list(WORKLOADS), default="deeprm",
-                    help="deeprm: Poisson arrivals, slowdown reward; packing: equal-length jobs all at tick 0, makespan reward; packing_small: same, demand 15-55%%; packing_mixed: packing_small with half the jobs 1-4 ticks; online_fixed: packing_small jobs (5 ticks) arriving by Poisson, completion reward")
+                    help="deeprm: Poisson arrivals, slowdown reward; packing: equal-length jobs all at tick 0, makespan reward; packing_small: same, demand 15-55%%; packing_mixed: packing_small with half the jobs 1-4 ticks; online_fixed: packing_small jobs (5 ticks) arriving by Poisson, completion reward; bimodal: DeepRM jobs (80%% short, one dominant resource) all at tick 0, completion reward; bimodal_online: same jobs arriving by Poisson")
     ap.add_argument("--psplib", default=None)
     ap.add_argument("--jobs", type=int, default=None,
                     help="jobs per episode (= job slots); evaluate on more with evaluate.py --jobs (tournament)")

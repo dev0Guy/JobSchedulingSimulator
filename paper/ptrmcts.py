@@ -93,8 +93,15 @@ WORKLOADS["packing_mixed"] = {**WORKLOADS["packing"],
 # with --rate), with the completion reward.
 WORKLOADS["online_fixed"] = {**WORKLOADS["packing_small"], "jobs": f"poisson:n={N_JOBS},rate=0.8",
                              "reward": "neg_in_system"}
+# bimodal / bimodal_online: DeepRM-style jobs (80% short 1-3 ticks, 20% long
+# 10-15 ticks; one dominant resource at 25-50% of capacity, the other 5-10%)
+# with the completion reward. bimodal: all jobs at tick 0 (batch);
+# bimodal_online: Poisson arrivals (rate 0.8, change with --rate). Length and
+# packing both matter here, so sjf and tetris disagree (see WORKLOAD_LITERATURE.md).
+WORKLOADS["bimodal"] = {**ENV_KW, "jobs": f"batch:n={N_JOBS}", "reward": "neg_in_system"}
+WORKLOADS["bimodal_online"] = {**ENV_KW, "reward": "neg_in_system"}
 BC_TEACHER = {"deeprm": "sjf", "packing": "tetris", "packing_small": "tetris", "packing_mixed": "tetris",
-              "online_fixed": "tetris"}  # default teacher per workload
+              "online_fixed": "tetris", "bimodal": "sjf", "bimodal_online": "sjf"}  # default teacher per workload
 
 # Seed ranges: training and evaluation never share a workload.
 EVAL_SEED_START = 10**12  # training uses seed·10⁶ + episode

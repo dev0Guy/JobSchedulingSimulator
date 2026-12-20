@@ -62,6 +62,11 @@ own machine count.
 default), with the completion reward. `--rate` is a flag of `ppo.py`, and of
 `evaluate.py` for heuristics only.
 
+`--workload bimodal` uses DeepRM-style jobs: 80% short (1-3 ticks), 20% long
+(10-15 ticks), each with one dominant resource (25-50% of capacity, the other
+5-10%), all at tick 0, with the completion reward. `bimodal_online` is the same
+jobs arriving by Poisson (`--rate`). Why: see `WORKLOAD_LITERATURE.md`.
+
 `evaluate.py --lookahead sjf` adds one-step lookahead (`paper/lookahead.py`):
 at each decision it tries the actions of sjf, area_first, fifo, best_fit and
 tetris (with `--ppo`, also PPO's choice and its `--lookahead-k` most probable

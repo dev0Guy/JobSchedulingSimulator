@@ -615,3 +615,22 @@ def test_lookahead_never_worse_than_its_base_and_refuses_online():
     assert better > 0 and look.rollouts > 0
     with pytest.raises(SystemExit):
         Lookahead(WORKLOADS["online_fixed"])
+
+
+def test_bimodal_workloads():
+    from ptrmcts import WORKLOADS, with_jobs, with_machines
+    from sched_env import SchedEnv
+    for name, batch in (("bimodal", True), ("bimodal_online", False)):
+        env = SchedEnv(**with_machines(with_jobs(WORKLOADS[name], 40), 2))
+        env.reset(seed=3)
+        durs, arrivals, done = set(), set(), False
+        while not done:
+            raw = env.raw()
+            durs.update(int(d) for d in raw["duration"][raw["valid"]])
+            arrivals.update(int(a) for a in raw["arrival"][raw["valid"]])
+            _, _, term, trunc, _ = env.step(env.policy_action("sjf"))
+            done = term or trunc
+        env.close()
+        assert durs & {1, 2, 3} and durs & set(range(10, 16))  # both modes appear
+        assert durs <= {1, 2, 3} | set(range(10, 16))
+        assert (arrivals == {0}) == batch
