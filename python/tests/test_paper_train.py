@@ -634,3 +634,23 @@ def test_bimodal_workloads():
         assert durs & {1, 2, 3} and durs & set(range(10, 16))  # both modes appear
         assert durs <= {1, 2, 3} | set(range(10, 16))
         assert (arrivals == {0}) == batch
+
+
+def test_bimodal_uniform_demand_constant_and_varied():
+    from ptrmcts import WORKLOADS, with_jobs
+    from sched_env import SchedEnv
+    env = SchedEnv(**with_jobs(WORKLOADS["bimodal_uniform"], 60))
+    env.reset(seed=5)
+    raw = env.raw()
+    usage = raw["jobs"][raw["valid"]]
+    durs = raw["duration"][raw["valid"]]
+    env.close()
+    assert set(int(d) for d in durs) <= {1, 2, 3} | set(range(10, 16))
+    vals = set()  # (job, res, tick): constant over the duration, 5..40, varied across jobs
+    for u, d in zip(usage, durs):
+        for r in range(u.shape[0]):
+            line = u[r, :int(d)]
+            assert (line == line[0]).all() and 1 <= line[0] <= 100
+            vals.add(int(line[0]))
+    assert len(vals) > 10
+    assert any(v < 45 for v in vals) and any(v > 55 for v in vals)  # both modes

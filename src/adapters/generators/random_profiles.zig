@@ -4,6 +4,9 @@
 //!   * varying : demand changes at 1–3 random points in time
 //! With short_prob > 0, each job is "short" with that probability and then
 //! draws its duration from short_min..short_max instead.
+//! With modes non-empty, each demand value is drawn from a mixture instead of
+//! uniformly: pick a mode uniformly, add Normal(0, sd), round, clamp to
+//! demand_min..demand_max.
 const std = @import("std");
 const grid = @import("../../grid.zig");
 const model = @import("../../model.zig");
@@ -25,7 +28,19 @@ pub const RandomProfiles = struct {
     short_max: u16 = 1,
     /// 0 = off (no extra random draw, so the stream matches older runs).
     short_prob: f64 = 0,
+    /// Demand mixture modes; empty = uniform demand (the old stream).
+    modes: []const Elem = &.{},
+    sd: f64 = 10,
     prng: std.Random.DefaultPrng = .init(0),
+
+    fn demand(self: *RandomProfiles, r: std.Random) Elem {
+        if (self.modes.len == 0) return r.intRangeAtMost(Elem, self.demand_min, self.demand_max);
+        const m: f64 = @floatFromInt(self.modes[r.uintLessThan(usize, self.modes.len)]);
+        const v = @round(m + self.sd * r.floatNorm(f64));
+        const lo: f64 = @floatFromInt(self.demand_min);
+        const hi: f64 = @floatFromInt(self.demand_max);
+        return @intFromFloat(std.math.clamp(v, lo, hi));
+    }
 
     pub fn reset(self: *RandomProfiles, seed: u64) void {
         self.prng = .init(seed +% 1);
@@ -50,14 +65,14 @@ pub const RandomProfiles = struct {
         for (0..out.layout.n_res) |res| {
             const line = out.resourceMut(res)[0..dur];
             if (!self.varying) {
-                @memset(line, r.intRangeAtMost(Elem, self.demand_min, self.demand_max));
+                @memset(line, self.demand(r));
                 continue;
             }
             var t: usize = 0;
             while (t < dur) {
                 const seg = r.intRangeAtMost(usize, 1, @max(1, dur / 2));
                 const end = @min(dur, t + seg);
-                @memset(line[t..end], r.intRangeAtMost(Elem, self.demand_min, self.demand_max));
+                @memset(line[t..end], self.demand(r));
                 t = end;
             }
         }
@@ -95,4 +110,31 @@ test "random: short_prob mixes short and normal durations; 0 keeps the old strea
         try std.testing.expectEqual(r.intRangeAtMost(u16, 1, 20), d);
         for (0..2) |_| _ = r.intRangeAtMost(Elem, 0, 30);
     }
+}
+
+test "random: modes give a bimodal demand, clamped to the demand range" {
+    const a = std.testing.allocator;
+    const layout = try grid.Layout.init(2, 20, grid.simd.padding);
+    const buf = try a.alignedAlloc(Elem, grid.simd.ALIGN, layout.block);
+    defer a.free(buf);
+    const u = Usage.fromSlice(buf, layout);
+    const meta = model.JobMeta{ .id = 0, .arrival = 0 };
+    var g = RandomProfiles{ .dur_min = 3, .dur_max = 3, .demand_min = 1, .demand_max = 100, .modes = &.{ 30, 70 }, .sd = 10 };
+    g.reset(11);
+    var low: usize = 0;
+    var mid: usize = 0;
+    var high: usize = 0;
+    for (0..2000) |_| {
+        @memset(buf, 0);
+        const d = try g.job(meta, u);
+        for (0..2) |res| {
+            const line = u.resource(res)[0..d];
+            for (line) |v| try std.testing.expectEqual(line[0], v); // constant over time
+            const v = line[0];
+            try std.testing.expect(v >= 1 and v <= 100);
+            if (v >= 20 and v <= 40) low += 1 else if (v >= 60 and v <= 80) high += 1 else if (v >= 45 and v <= 55) mid += 1;
+        }
+    }
+    // two peaks with few values between them
+    try std.testing.expect(low > 1000 and high > 1000 and mid < 300);
 }

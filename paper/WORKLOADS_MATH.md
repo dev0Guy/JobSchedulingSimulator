@@ -76,6 +76,32 @@ The expected demand per resource is
 - $d_j$, $k_j$ and $u_{j,\cdot}$ are drawn independently. Size and length are **not** correlated.
 - The same seed gives the same jobs for every policy.
 
+### 3b. Variant: bimodal demand (`bimodal_uniform`, `bimodal_uniform_online`)
+
+The durations and arrivals are the same as above. There is no dominant resource. Every job draws each resource's demand independently, from a mixture of two normals centered at 30 and 70:
+```math
+M_{j,r} \sim U\lbrace 30, 70\rbrace, \qquad Z_{j,r} \sim \mathcal{N}(0, 1)
+```
+```math
+u_{j,r} = \min\big(100,\ \max\big(1,\ \mathrm{round}(M_{j,r} + 10\,Z_{j,r})\big)\big)
+```
+
+- $u_{j,r}$, $M_{j,r}$ and $Z_{j,r}$ are drawn independently for every job $j$ and resource $r$.
+- The demand stays the same for every tick the job runs.
+- Its mean is $\mathbb{E}[u_r] = \tfrac12\cdot 30 + \tfrac12\cdot 70 = 50$. The clamp at 1 and 100 almost never applies: it is 3 standard deviations away.
+- So two "high" jobs (about 70 each) cannot share one resource on a machine, but a high job and a low job can.
+
+Load with $M = 2$ machines:
+```math
+\rho = \frac{\lambda\cdot 4.1\cdot 50}{2\cdot 100} \approx 1.03\,\lambda
+```
+
+| $\lambda$ (`--rate`) | $\rho$ |
+|---|---|
+| 0.5 | 0.51 |
+| 0.9 | 0.92 |
+| 1.1 | 1.13 |
+
 ## 4. Constraint a policy must satisfy
 
 At every tick $t$, on every machine $m$, for every resource $r$:

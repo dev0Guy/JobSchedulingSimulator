@@ -15,7 +15,7 @@ const Spec = cli.Spec;
 
 pub fn generator(arena: std.mem.Allocator, io: std.Io, s: Spec) !ports.UsageGenerator {
     if (std.mem.eql(u8, s.name, "random")) {
-        try s.only(&.{ "n", "caps", "dur", "demand", "varying", "short", "short_prob" });
+        try s.only(&.{ "n", "caps", "dur", "demand", "varying", "short", "short_prob", "modes", "sd" });
         const g = try arena.create(A.generators.RandomProfiles);
         const dur = try s.range(u16, "dur", 1, 20);
         const dem = try s.range(Elem, "demand", 0, 30);
@@ -34,7 +34,10 @@ pub fn generator(arena: std.mem.Allocator, io: std.Io, s: Spec) !ports.UsageGene
             .demand_min = dem[0],
             .demand_max = dem[1],
             .varying = try s.boolean("varying", false),
+            .modes = try s.list(arena, Elem, "modes", &.{}),
+            .sd = try s.float("sd", 10),
         };
+        if (!(g.sd >= 0)) return error.InvalidArgs;
         return .init(g);
     }
     if (std.mem.eql(u8, s.name, "deeprm")) {
@@ -354,6 +357,8 @@ pub const list_text =
     \\  random   n=4  caps=100/80/60/40  dur=1-20  demand=0-30  varying=0
     \\           machines cycle through caps; uniform random duration and demand
     \\           short=1-1 short_prob=0: with prob short_prob a job's duration is drawn from short
+    \\           modes=30/70 sd=10: demand = round(Normal(mode, sd)), mode picked uniformly,
+    \\           clamped to the demand range (default: uniform over the demand range)
     \\  deeprm   n=1  cap=100  short=3  long=10-15  short_prob=0.8
     \\           DeepRM workload: 80% short jobs, one dominant resource per job
     \\  psplib   path=<.sm file or dir>  n=1  cap=100  order=random

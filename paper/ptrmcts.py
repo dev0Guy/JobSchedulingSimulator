@@ -100,8 +100,18 @@ WORKLOADS["online_fixed"] = {**WORKLOADS["packing_small"], "jobs": f"poisson:n={
 # packing both matter here, so sjf and tetris disagree (see WORKLOAD_LITERATURE.md).
 WORKLOADS["bimodal"] = {**ENV_KW, "jobs": f"batch:n={N_JOBS}", "reward": "neg_in_system"}
 WORKLOADS["bimodal_online"] = {**ENV_KW, "reward": "neg_in_system"}
+# bimodal_uniform / bimodal_uniform_online: the same bimodal durations, but no
+# dominant resource: every job draws its demand on each resource (independently
+# per job and per resource) from a bimodal mixture: mode 30 or 70 with equal
+# probability, plus Normal(0, 10), rounded and clamped to 1..100; constant over
+# the job's duration. Mean demand 50 per resource (load ~1.03 x rate with 2
+# machines, so use --rate 0.9 for ~0.92).
+_UNIFORM = "random:n=1,caps=100,dur=10-15,short=1-3,short_prob=0.8,demand=1-100,modes=30/70,sd=10"
+WORKLOADS["bimodal_uniform"] = {**WORKLOADS["bimodal"], "machines": _UNIFORM}
+WORKLOADS["bimodal_uniform_online"] = {**WORKLOADS["bimodal_online"], "machines": _UNIFORM}
 BC_TEACHER = {"deeprm": "sjf", "packing": "tetris", "packing_small": "tetris", "packing_mixed": "tetris",
-              "online_fixed": "tetris", "bimodal": "sjf", "bimodal_online": "sjf"}  # default teacher per workload
+              "online_fixed": "tetris", "bimodal": "sjf", "bimodal_online": "sjf",
+              "bimodal_uniform": "sjf", "bimodal_uniform_online": "sjf"}  # default teacher per workload
 
 # Seed ranges: training and evaluation never share a workload.
 EVAL_SEED_START = 10**12  # training uses seed·10⁶ + episode
