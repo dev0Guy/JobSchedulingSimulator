@@ -38,7 +38,7 @@ from pathlib import Path
 import numpy as np
 import torch
 
-from tournament import padded_action, tournament_action
+from tournament import padded_action, tournament_action, window_mask, window_obs
 
 from ptrmcts import (REWARDS, WORKLOADS, EVAL_SEED_START, with_reward, MCTS, PointerNet, act_greedy, atomic_write, fingerprint, with_jobs, with_machines, with_rate,
                      train_seed_range, load_weights, read_ppo_meta)
@@ -158,6 +158,12 @@ def main():
                     help="heuristics only: Poisson arrivals per tick (a model brings its own)")
     ap.add_argument("--ppo", default=None, help="also evaluate a MaskablePPO model from ppo.py (.zip). Only load files you trust: "
                          "the sb3 format can run code when opened")
+    ap.add_argument("--lookahead", default=None, metavar="BASE",
+                    help="also run one-step lookahead with this base policy (e.g. sjf): try each candidate "
+                         "action, finish the episode with BASE, keep the best (batch workloads only; never "
+                         "worse than BASE). Adds BASE+look, and ppo+look with --ppo")
+    ap.add_argument("--lookahead-k", type=int, default=3,
+                    help="ppo+look: also try PPO's k most probable actions (when the model has enough job slots)")
     ap.add_argument("--device", default="cpu")
     ap.add_argument("--out", default="paper/out/eval.json")
     args = ap.parse_args()
@@ -215,19 +221,36 @@ def main():
         ppo = MaskablePPO.load(args.ppo, device=args.device)
         W = ppo_meta["env"]["max_jobs"]
         M = env.dims.n_machines
+        from stable_baselines3.common.utils import obs_as_tensor
+
+        def probs(o, m):
+            t = {k: v[None] for k, v in obs_as_tensor(o, ppo.device).items()}
+            with torch.no_grad():
+                d = ppo.policy.get_distribution(t, action_masks=m[None])
+            return d.distribution.probs[0].cpu().numpy()
+
         if W >= env_kw["max_jobs"]:  # fewer jobs than slots: the rest are empty
             predict = lambda o, m: int(ppo.predict(o, action_masks=m, deterministic=True)[0])  # noqa: E731
-            policies["ppo"] = lambda e, o, s, p: padded_action(predict, o, e.action_masks(), W, M)
+            ppo_name = "ppo"
+            policies["ppo"] = ppo_act = lambda e, o, s, p: padded_action(predict, o, e.action_masks(), W, M)
+
+            def ppo_top(e, o, k):  # the k most probable legal actions, in env action numbers
+                J = env_kw["max_jobs"]
+                pr = probs(window_obs(o, np.arange(J), W), window_mask(e.action_masks(), np.arange(J), W, M))
+                pr = np.concatenate([pr[:J * M], pr[-1:]])
+                return [int(a) for a in np.argsort(-pr)[:k] if pr[a] > 0]
         else:  # trained on W job slots: tournament over groups of W
-            from stable_baselines3.common.utils import obs_as_tensor
+            ppo_name = f"ppo_tour{W}"
+            policies[ppo_name] = ppo_act = lambda e, o, s, p: tournament_action(probs, o, e.action_masks(), W, M)
+            ppo_top = lambda e, o, k: []  # noqa: E731
 
-            def probs(o, m):
-                t = {k: v[None] for k, v in obs_as_tensor(o, ppo.device).items()}
-                with torch.no_grad():
-                    d = ppo.policy.get_distribution(t, action_masks=m[None])
-                return d.distribution.probs[0].cpu().numpy()
-
-            policies[f"ppo_tour{W}"] = lambda e, o, s, p: tournament_action(probs, o, e.action_masks(), W, M)
+    if args.lookahead:
+        from lookahead import Lookahead
+        look = Lookahead(env_kw, base=args.lookahead)
+        policies[f"{args.lookahead}+look"] = lambda e, o, s, p: look.action(e, s, p)
+        if args.ppo:
+            policies[f"{ppo_name}+look"] = lambda e, o, s, p: look.action(
+                e, s, p, extra=[ppo_act(e, o, s, p)] + ppo_top(e, o, args.lookahead_k))
 
     results = {name: [] for name in policies}
     checks = {"workload_mismatch": [], "nondeterministic": []}

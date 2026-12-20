@@ -62,6 +62,13 @@ own machine count.
 default), with the completion reward. `--rate` is a flag of `ppo.py`, and of
 `evaluate.py` for heuristics only.
 
+`evaluate.py --lookahead sjf` adds one-step lookahead (`paper/lookahead.py`):
+at each decision it tries the actions of sjf, area_first, fifo, best_fit and
+tetris (with `--ppo`, also PPO's choice and its `--lookahead-k` most probable
+actions), finishes each episode copy with sjf, and keeps the best. It is
+never worse than sjf. It replays the seed, so it is allowed only for batch
+workloads (all jobs at tick 0), where it sees nothing a heuristic would not.
+
 `ppo.py --jobs 100 --jobs-min 20` keeps 100 job slots but draws each
 episode's job count uniformly in 20..100 (`batch:n=20-100`, seeded, batch
 workloads only), so the model also sees partly empty queues. That is what

@@ -587,3 +587,31 @@ def test_online_fixed_workload_and_rate():
     assert arrivals[0.5] > arrivals[2.0] > 0  # jobs arrive over time, faster at a higher rate
     with pytest.raises(ValueError):
         with_rate(WORKLOADS["packing_small"], 1.0)
+
+
+def test_lookahead_never_worse_than_its_base_and_refuses_online():
+    from lookahead import Lookahead
+    from ptrmcts import WORKLOADS, with_jobs, with_machines, with_reward
+    from sched_env import SchedEnv
+    kw = with_machines(with_reward(with_jobs(WORKLOADS["packing_mixed"], 12), "completion"), 2)
+    look = Lookahead(kw, base="sjf")
+    better = 0
+    for seed in range(6):
+        totals = {}
+        for name in ("sjf", "look"):
+            env = SchedEnv(**kw)
+            env.reset(seed=seed)
+            prefix, total, done = [], 0.0, False
+            while not done:
+                a = env.policy_action("sjf") if name == "sjf" else look.action(env, seed, prefix)
+                _, r, term, trunc, _ = env.step(a)
+                prefix.append(a)
+                total += r
+                done = term or trunc
+            totals[name] = total
+            env.close()
+        assert totals["look"] >= totals["sjf"] - 1e-9
+        better += totals["look"] > totals["sjf"]
+    assert better > 0 and look.rollouts > 0
+    with pytest.raises(SystemExit):
+        Lookahead(WORKLOADS["online_fixed"])
