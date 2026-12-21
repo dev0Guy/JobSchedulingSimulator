@@ -19,6 +19,7 @@ pub const arrivals = struct {
     pub const Mmpp = @import("adapters/arrivals/mmpp.zig").Mmpp;
     pub const ParetoArrivals = @import("adapters/arrivals/pareto.zig").ParetoArrivals;
     pub const SelfSimilar = @import("adapters/arrivals/self_similar.zig").SelfSimilar;
+    pub const GammaArrivals = @import("adapters/arrivals/gamma.zig").GammaArrivals;
 };
 
 pub const generators = struct {
@@ -47,6 +48,7 @@ pub const observers = struct {
 test {
     _ = @import("adapters/arrivals/poisson.zig");
     _ = @import("adapters/arrivals/sample.zig");
+    _ = @import("adapters/arrivals/gamma.zig");
     _ = @import("adapters/observers/trace.zig");
     _ = @import("adapters/arrivals/burst_test.zig");
     @import("std").testing.refAllDecls(rewards);

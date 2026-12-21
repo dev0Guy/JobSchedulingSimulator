@@ -40,7 +40,7 @@ import torch
 
 from tournament import padded_action, tournament_action, window_mask, window_obs
 
-from ptrmcts import (REWARDS, WORKLOADS, EVAL_SEED_START, with_reward, MCTS, PointerNet, act_greedy, atomic_write, fingerprint, with_jobs, with_machines, with_rate,
+from ptrmcts import (REWARDS, WORKLOADS, EVAL_SEED_START, with_reward, MCTS, PointerNet, act_greedy, atomic_write, fingerprint, with_jobs, with_machines, with_rate, with_dur_mean,
                      train_seed_range, load_weights, read_ppo_meta)
 from sched_env import SchedEnv
 
@@ -102,7 +102,7 @@ def same_workload(ref: dict, run: dict) -> bool:
 
 def reference_workload(env_kw: dict, seed: int, path: Path) -> dict:
     """Full workload of `seed`: a run with a pool big enough to admit every job."""
-    env = SchedEnv(**{**env_kw, "max_jobs": 1024})
+    env = SchedEnv(**{**env_kw, "max_jobs": max(1024, env_kw["max_jobs"])})
     _, work = run(env, seed, lambda e, o, s, p: e.policy_action("fifo"), path)
     env.close()
     full = [k for k, v in work.items() if v[1] is None and v[3] == "pool_full"]
@@ -143,10 +143,10 @@ def main():
     ap.add_argument("--rollout", default=None,
                     help="ptr+mcts: value leaves by playing this built-in policy to the end (e.g. tetris) instead of the value head")
     ap.add_argument("--policies", default=",".join(BUILTIN))
-    ap.add_argument("--max-ticks", type=int, default=2000,
+    ap.add_argument("--max-ticks", type=int, default=None,
                     help="end (truncate) an episode after this many ticks; counted in the 'truncated' column")
     ap.add_argument("--workload", choices=list(WORKLOADS), default=None,
-                    help="heuristics only (a model brings its own env). deeprm: Poisson arrivals, slowdown reward; packing: equal-length jobs all at tick 0, makespan reward; packing_small: same, demand 15-55%%; packing_mixed: packing_small with half the jobs 1-4 ticks; online_fixed: packing_small jobs (5 ticks) arriving by Poisson, completion reward; bimodal: DeepRM jobs (80%% short, one dominant resource) all at tick 0, completion reward; bimodal_online: same jobs arriving by Poisson; bimodal_uniform(_online): bimodal durations, demand per resource ~ mode 30 or 70 + Normal(0,10), 1-100")
+                    help="heuristics only (a model brings its own env). deeprm: Poisson arrivals, slowdown reward; packing: equal-length jobs all at tick 0, makespan reward; packing_small: same, demand 15-55%%; packing_mixed: packing_small with half the jobs 1-4 ticks; online_fixed: packing_small jobs (5 ticks) arriving by Poisson, completion reward; bimodal: DeepRM jobs (80%% short, one dominant resource) all at tick 0, completion reward; bimodal_online: same jobs arriving by Poisson; bimodal_uniform(_online): duration Normal(7,3) in 1-15, demand per resource ~ mode 30 or 70 + Normal(0,10), 1-100; uniform_demand(_online): same durations, demand uniform 1-100")
     ap.add_argument("--reward", choices=list(REWARDS), default=None,
                     help="heuristics only: override the workload's reward (a model brings its own)")
     ap.add_argument("--jobs", type=int, default=None,
@@ -154,6 +154,8 @@ def main():
                          "picks actions by tournament (paper/tournament.py)")
     ap.add_argument("--machines", type=int, default=None,
                     help="heuristics only: number of machines (a model brings its own)")
+    ap.add_argument("--dur-mean", type=float, default=None,
+                    help="heuristics only; bimodal_uniform*: mean job duration (default 7)")
     ap.add_argument("--rate", type=float, default=None,
                     help="heuristics only: Poisson arrivals per tick (a model brings its own)")
     ap.add_argument("--ppo", default=None, help="also evaluate a MaskablePPO model from ppo.py (.zip). Only load files you trust: "
@@ -168,8 +170,8 @@ def main():
     ap.add_argument("--out", default="paper/out/eval.json")
     args = ap.parse_args()
 
-    if (args.workload or args.reward or args.machines is not None or args.rate is not None) and (args.checkpoint or args.ppo):
-        ap.error("--workload/--reward/--machines/--rate are for heuristics only: a model is evaluated on the env it was trained on")
+    if (args.workload or args.reward or args.machines is not None or args.rate is not None or args.dur_mean is not None) and (args.checkpoint or args.ppo):
+        ap.error("--workload/--reward/--machines/--rate/--dur-mean are for heuristics only: a model is evaluated on the env it was trained on")
 
     random.seed(0)
     np.random.seed(0)
@@ -199,9 +201,11 @@ def main():
             raise SystemExit("ptr checkpoint and PPO model were trained on different envs"
                              + (" (pass --jobs if only the job count differs)" if args.jobs is None else " (not only in the job count)"))
     env_kw = with_jobs(ck["env"] if ck else ppo_meta["env"] if ppo_meta else with_rate(with_machines(with_reward(WORKLOADS[args.workload or "deeprm"], args.reward), args.machines), args.rate), args.jobs)
+    if not (ck or ppo_meta):
+        env_kw = with_dur_mean(env_kw, args.dur_mean)
     # a policy that keeps choosing "wait" would otherwise never end the episode;
     # every job has arrived long before this, so the cap does not change the workload
-    env_kw["max_ticks"] = env_kw.get("max_ticks") or args.max_ticks
+    env_kw["max_ticks"] = args.max_ticks or env_kw.get("max_ticks") or 2000  # the flag wins over the workload default
     env = SchedEnv(**env_kw)
 
     policies = {name: (lambda e, o, s, p, n=name: e.policy_action(n)) for name in args.policies.split(",") if name}

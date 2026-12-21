@@ -7,6 +7,8 @@
 //! With modes non-empty, each demand value is drawn from a mixture instead of
 //! uniformly: pick a mode uniformly, add Normal(0, sd), round, clamp to
 //! demand_min..demand_max.
+//! With dur_mean > 0, a (non-short) duration is round(Normal(dur_mean,
+//! dur_sd)) clamped to dur_min..dur_max instead of uniform.
 const std = @import("std");
 const grid = @import("../../grid.zig");
 const model = @import("../../model.zig");
@@ -31,6 +33,9 @@ pub const RandomProfiles = struct {
     /// Demand mixture modes; empty = uniform demand (the old stream).
     modes: []const Elem = &.{},
     sd: f64 = 10,
+    /// Normal duration mean; 0 = uniform duration (the old stream).
+    dur_mean: f64 = 0,
+    dur_sd: f64 = 3,
     prng: std.Random.DefaultPrng = .init(0),
 
     fn demand(self: *RandomProfiles, r: std.Random) Elem {
@@ -61,7 +66,10 @@ pub const RandomProfiles = struct {
         const short = self.short_prob > 0 and r.float(f64) < self.short_prob;
         const hi: u16 = @intCast(@min(if (short) self.short_max else self.dur_max, out.layout.n_ticks));
         const lo = @min(if (short) self.short_min else self.dur_min, hi);
-        const dur = r.intRangeAtMost(u16, lo, hi);
+        const dur = if (!short and self.dur_mean > 0) blk: {
+            const v = @round(self.dur_mean + self.dur_sd * r.floatNorm(f64));
+            break :blk @as(u16, @intFromFloat(std.math.clamp(v, @as(f64, @floatFromInt(lo)), @as(f64, @floatFromInt(hi)))));
+        } else r.intRangeAtMost(u16, lo, hi);
         for (0..out.layout.n_res) |res| {
             const line = out.resourceMut(res)[0..dur];
             if (!self.varying) {
@@ -137,4 +145,27 @@ test "random: modes give a bimodal demand, clamped to the demand range" {
     }
     // two peaks with few values between them
     try std.testing.expect(low > 1000 and high > 1000 and mid < 300);
+}
+
+test "random: dur_mean gives normal durations, clamped to the dur range" {
+    const a = std.testing.allocator;
+    const layout = try grid.Layout.init(2, 20, grid.simd.padding);
+    const buf = try a.alignedAlloc(Elem, grid.simd.ALIGN, layout.block);
+    defer a.free(buf);
+    const u = Usage.fromSlice(buf, layout);
+    const meta = model.JobMeta{ .id = 0, .arrival = 0 };
+    var g = RandomProfiles{ .dur_min = 1, .dur_max = 15, .dur_mean = 7, .dur_sd = 3 };
+    g.reset(5);
+    var sum: usize = 0;
+    var near: usize = 0;
+    for (0..4000) |_| {
+        @memset(buf, 0);
+        const d = try g.job(meta, u);
+        try std.testing.expect(d >= 1 and d <= 15);
+        sum += d;
+        near += @intFromBool(d >= 4 and d <= 10); // within 1 sd: ~68% (+ rounding)
+    }
+    const mean = @as(f64, @floatFromInt(sum)) / 4000.0;
+    try std.testing.expect(mean > 6.8 and mean < 7.2);
+    try std.testing.expect(near > 2700 and near < 3300);
 }

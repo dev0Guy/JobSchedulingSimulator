@@ -30,7 +30,7 @@ import torch
 from sb3_contrib.common.maskable.distributions import MaskableCategoricalDistribution
 from sb3_contrib.common.maskable.policies import MaskableActorCriticPolicy
 
-from ptrmcts import REWARDS, TRAIN_SEED_BLOCK, WORKLOADS, with_reward, PointerNet, env_config, with_jobs, with_machines, with_rate, train_seed_range, truncation_penalty, atomic_write, ppo_meta_path
+from ptrmcts import REWARDS, TRAIN_SEED_BLOCK, WORKLOADS, with_reward, PointerNet, env_config, with_jobs, with_machines, with_rate, with_dur_mean, train_seed_range, truncation_penalty, atomic_write, ppo_meta_path
 from sched_env import SchedEnv
 
 
@@ -155,7 +155,7 @@ def main():
     ap.add_argument("--reward-scale", type=float, default=10.0)
     ap.add_argument("--trunc-penalty", type=float, default=1.0)
     ap.add_argument("--workload", choices=list(WORKLOADS), default="deeprm",
-                    help="deeprm: Poisson arrivals, slowdown reward; packing: equal-length jobs all at tick 0, makespan reward; packing_small: same, demand 15-55%%; packing_mixed: packing_small with half the jobs 1-4 ticks; online_fixed: packing_small jobs (5 ticks) arriving by Poisson, completion reward; bimodal: DeepRM jobs (80%% short, one dominant resource) all at tick 0, completion reward; bimodal_online: same jobs arriving by Poisson; bimodal_uniform(_online): bimodal durations, demand per resource ~ mode 30 or 70 + Normal(0,10), 1-100")
+                    help="deeprm: Poisson arrivals, slowdown reward; packing: equal-length jobs all at tick 0, makespan reward; packing_small: same, demand 15-55%%; packing_mixed: packing_small with half the jobs 1-4 ticks; online_fixed: packing_small jobs (5 ticks) arriving by Poisson, completion reward; bimodal: DeepRM jobs (80%% short, one dominant resource) all at tick 0, completion reward; bimodal_online: same jobs arriving by Poisson; bimodal_uniform(_online): duration Normal(7,3) in 1-15, demand per resource ~ mode 30 or 70 + Normal(0,10), 1-100; uniform_demand(_online): same durations, demand uniform 1-100")
     ap.add_argument("--psplib", default=None)
     ap.add_argument("--jobs", type=int, default=None,
                     help="jobs per episode (= job slots); evaluate on more with evaluate.py --jobs (tournament)")
@@ -163,6 +163,7 @@ def main():
                     help="random job count per episode, uniform in jobs-min..jobs (batch workloads); slots stay --jobs")
     ap.add_argument("--machines", type=int, default=None, help="number of machines (default: the workload's, 1)")
     ap.add_argument("--rate", type=float, default=None, help="Poisson workloads: arrivals per tick")
+    ap.add_argument("--dur-mean", type=float, default=None, help="bimodal_uniform*: mean job duration (normal, sd 3, clamped 1-15; default 7)")
     ap.add_argument("--seed", type=int, default=1, help="training seed block (seed·10⁶ ...)")
     ap.add_argument("--device", default="auto")
     ap.add_argument("--out", default="paper/out/ppo.zip")
@@ -172,6 +173,7 @@ def main():
     from stable_baselines3.common.vec_env import DummyVecEnv, VecNormalize
 
     env_kw = with_reward(with_rate(with_machines(with_jobs(env_config(args.psplib, args.workload), args.jobs, args.jobs_min), args.machines), args.rate), args.reward)
+    env_kw = with_dur_mean(env_kw, args.dur_mean)
     seeds = train_seed_range(args.seed, TRAIN_SEED_BLOCK)
     venv = DummyVecEnv([
         (lambda i=i: TrainEnv(env_kw, seeds, i, args.envs, args.reward_scale, args.trunc_penalty))

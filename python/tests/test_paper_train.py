@@ -645,8 +645,8 @@ def test_bimodal_uniform_demand_constant_and_varied():
     usage = raw["jobs"][raw["valid"]]
     durs = raw["duration"][raw["valid"]]
     env.close()
-    assert set(int(d) for d in durs) <= {1, 2, 3} | set(range(10, 16))
-    vals = set()  # (job, res, tick): constant over the duration, 5..40, varied across jobs
+    assert set(int(d) for d in durs) <= set(range(1, 16)) and len(set(int(d) for d in durs)) > 5
+    vals = set()  # (job, res, tick): constant over the duration, 1..100, varied across jobs
     for u, d in zip(usage, durs):
         for r in range(u.shape[0]):
             line = u[r, :int(d)]
@@ -654,3 +654,51 @@ def test_bimodal_uniform_demand_constant_and_varied():
             vals.add(int(line[0]))
     assert len(vals) > 10
     assert any(v < 45 for v in vals) and any(v > 55 for v in vals)  # both modes
+
+
+def test_dur_mean_moves_durations():
+    import numpy as np
+    from ptrmcts import WORKLOADS, with_dur_mean, with_jobs
+    from sched_env import SchedEnv
+    means = {}
+    for m in (4, 7, 11):
+        env = SchedEnv(**with_dur_mean(with_jobs(WORKLOADS["bimodal_uniform"], 100), m))
+        ds = []
+        for seed in range(10):
+            env.reset(seed=seed)
+            raw = env.raw()
+            ds += list(raw["duration"][raw["valid"]])
+        env.close()
+        means[m] = float(np.mean(ds))
+        assert 1 <= min(ds) and max(ds) <= 15
+    assert abs(means[7] - 7) < 0.3 and means[4] < means[7] < means[11]
+    with pytest.raises(ValueError):
+        with_dur_mean(WORKLOADS["packing_small"], 5)
+
+
+def test_uniform_gamma_workload():
+    import numpy as np
+    from ptrmcts import WORKLOADS, with_machines, with_rate
+    from sched_env import SchedEnv
+    w = WORKLOADS["uniform_gamma"]
+    assert w["jobs"].startswith("gamma:") and "dur_mean" not in w["machines"]
+    assert with_rate(w, 0.3)["jobs"] == "gamma:n=500,rate=0.3,shape=0.5"
+    # durations uniform 1..15 (same generator, all jobs visible in batch form)
+    env = SchedEnv(**{**with_machines(w, 2), "jobs": "batch:n=500"})
+    ds = []
+    for seed in range(4):
+        env.reset(seed=seed)
+        raw = env.raw()
+        ds += list(raw["duration"][raw["valid"]])
+    env.close()
+    counts = np.bincount(ds, minlength=16)[1:]
+    assert len(ds) == 2000 and counts.min() > 80  # every length 1..15 common: uniform, not normal
+    # gamma arrivals run end to end
+    env = SchedEnv(**with_machines(w, 2))
+    env.reset(seed=0)
+    done, steps = False, 0
+    while not done:
+        _, _, term, trunc, _ = env.step(env.policy_action("fifo"))
+        done, steps = term or trunc, steps + 1
+    env.close()
+    assert steps > 500

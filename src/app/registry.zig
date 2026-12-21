@@ -15,7 +15,7 @@ const Spec = cli.Spec;
 
 pub fn generator(arena: std.mem.Allocator, io: std.Io, s: Spec) !ports.UsageGenerator {
     if (std.mem.eql(u8, s.name, "random")) {
-        try s.only(&.{ "n", "caps", "dur", "demand", "varying", "short", "short_prob", "modes", "sd" });
+        try s.only(&.{ "n", "caps", "dur", "demand", "varying", "short", "short_prob", "modes", "sd", "dur_mean", "dur_sd" });
         const g = try arena.create(A.generators.RandomProfiles);
         const dur = try s.range(u16, "dur", 1, 20);
         const dem = try s.range(Elem, "demand", 0, 30);
@@ -36,8 +36,10 @@ pub fn generator(arena: std.mem.Allocator, io: std.Io, s: Spec) !ports.UsageGene
             .varying = try s.boolean("varying", false),
             .modes = try s.list(arena, Elem, "modes", &.{}),
             .sd = try s.float("sd", 10),
+            .dur_mean = try s.float("dur_mean", 0),
+            .dur_sd = try s.float("dur_sd", 3),
         };
-        if (!(g.sd >= 0)) return error.InvalidArgs;
+        if (!(g.sd >= 0) or !(g.dur_mean >= 0) or !(g.dur_sd >= 0)) return error.InvalidArgs;
         return .init(g);
     }
     if (std.mem.eql(u8, s.name, "deeprm")) {
@@ -176,6 +178,13 @@ pub fn arrivals(arena: std.mem.Allocator, s: Spec) !ports.ArrivalSource {
         const p = try arena.create(A.arrivals.ParetoArrivals);
         p.* = .{ .total = try s.int(usize, "n", 500), .rate = try s.float("rate", 1.0), .alpha = try s.float("alpha", 1.5) };
         if (p.rate <= 0 or p.alpha <= 1) return cli.fail("--jobs pareto: need rate > 0 and alpha > 1", .{});
+        return .init(p);
+    }
+    if (std.mem.eql(u8, s.name, "gamma")) {
+        try s.only(&.{ "n", "rate", "shape" });
+        const p = try arena.create(A.arrivals.GammaArrivals);
+        p.* = .{ .total = try s.int(usize, "n", 500), .rate = try s.float("rate", 1.0), .shape = try s.float("shape", 0.5) };
+        if (p.rate <= 0 or p.shape <= 0) return cli.fail("--jobs gamma: need rate > 0 and shape > 0", .{});
         return .init(p);
     }
     if (std.mem.eql(u8, s.name, "selfsimilar")) {
@@ -359,6 +368,8 @@ pub const list_text =
     \\           short=1-1 short_prob=0: with prob short_prob a job's duration is drawn from short
     \\           modes=30/70 sd=10: demand = round(Normal(mode, sd)), mode picked uniformly,
     \\           clamped to the demand range (default: uniform over the demand range)
+    \\           dur_mean=0 dur_sd=3: if dur_mean > 0, duration = round(Normal(dur_mean, dur_sd))
+    \\           clamped to the dur range (default: uniform over the dur range)
     \\  deeprm   n=1  cap=100  short=3  long=10-15  short_prob=0.8
     \\           DeepRM workload: 80% short jobs, one dominant resource per job
     \\  psplib   path=<.sm file or dir>  n=1  cap=100  order=random
@@ -370,6 +381,7 @@ pub const list_text =
     \\  mmpp         n=500  rate=1.0  ratio=10  calm=40  burst=10
     \\               bursty: calm/burst states (mean lengths in ticks), burst rate = ratio x calm rate
     \\  pareto       n=500  rate=1.0  alpha=1.5             heavy-tailed gaps (infinite variance if alpha <= 2)
+    \\  gamma        n=500  rate=1.0  shape=0.5             Gamma gaps, mean 1/rate, CV 1/sqrt(shape) (shape=1: Poisson)
     \\  selfsimilar  n=500  rate=1.0  sources=8  alpha=1.4  period=50
     \\               Pareto ON/OFF sources, long-range dependent, Hurst H = (3 - alpha)/2
     \\  batch        n=200                                 all jobs at tick 0 (n=lo-hi: random count per episode)

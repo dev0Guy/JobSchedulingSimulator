@@ -100,18 +100,33 @@ WORKLOADS["online_fixed"] = {**WORKLOADS["packing_small"], "jobs": f"poisson:n={
 # packing both matter here, so sjf and tetris disagree (see WORKLOAD_LITERATURE.md).
 WORKLOADS["bimodal"] = {**ENV_KW, "jobs": f"batch:n={N_JOBS}", "reward": "neg_in_system"}
 WORKLOADS["bimodal_online"] = {**ENV_KW, "reward": "neg_in_system"}
-# bimodal_uniform / bimodal_uniform_online: the same bimodal durations, but no
+# bimodal_uniform / bimodal_uniform_online: duration round(Normal(7, 3)) clamped
+# to 1..15 ticks (change the mean with --dur-mean); no
 # dominant resource: every job draws its demand on each resource (independently
 # per job and per resource) from a bimodal mixture: mode 30 or 70 with equal
 # probability, plus Normal(0, 10), rounded and clamped to 1..100; constant over
-# the job's duration. Mean demand 50 per resource (load ~1.03 x rate with 2
-# machines, so use --rate 0.9 for ~0.92).
-_UNIFORM = "random:n=1,caps=100,dur=10-15,short=1-3,short_prob=0.8,demand=1-100,modes=30/70,sd=10"
+# the job's duration. Mean duration ~7, mean demand 50 per resource: nominal
+# load ~1.75 x rate with 2 machines (packing waste makes the real load higher).
+_UNIFORM = "random:n=1,caps=100,dur=1-15,dur_mean=7,dur_sd=3,demand=1-100,modes=30/70,sd=10"
 WORKLOADS["bimodal_uniform"] = {**WORKLOADS["bimodal"], "machines": _UNIFORM}
 WORKLOADS["bimodal_uniform_online"] = {**WORKLOADS["bimodal_online"], "machines": _UNIFORM}
+# uniform_demand / uniform_demand_online: bimodal_uniform's durations
+# (Normal(7, 3) in 1..15, --dur-mean) but demand uniform 1..100 on each resource.
+_UNIFORM_DEMAND = "random:n=1,caps=100,dur=1-15,dur_mean=7,dur_sd=3,demand=1-100"
+WORKLOADS["uniform_demand"] = {**WORKLOADS["bimodal_uniform"], "machines": _UNIFORM_DEMAND}
+WORKLOADS["uniform_demand_online"] = {**WORKLOADS["bimodal_uniform_online"], "machines": _UNIFORM_DEMAND}
+# uniform_gamma: duration uniform 1..15, demand uniform 1..100 per resource
+# (constant over the job), 500 jobs arriving as a Gamma renewal process: gaps
+# ~ Gamma(shape 0.5) with mean 1/rate ticks (CV = 1/sqrt(0.5) ~ 1.41, burstier
+# than Poisson). Rate 0.5 (change with --rate): nominal load ~ 0.5*8*50.5/200 ~ 1.0
+# on 2 machines.
+WORKLOADS["uniform_gamma"] = {**WORKLOADS["uniform_demand_online"],
+                              "machines": "random:n=1,caps=100,dur=1-15,demand=1-100",
+                              "jobs": "gamma:n=500,rate=0.5,shape=0.5", "max_jobs": 500, "max_ticks": 20000}
 BC_TEACHER = {"deeprm": "sjf", "packing": "tetris", "packing_small": "tetris", "packing_mixed": "tetris",
               "online_fixed": "tetris", "bimodal": "sjf", "bimodal_online": "sjf",
-              "bimodal_uniform": "sjf", "bimodal_uniform_online": "sjf"}  # default teacher per workload
+              "bimodal_uniform": "sjf", "bimodal_uniform_online": "sjf",
+              "uniform_demand": "sjf", "uniform_demand_online": "sjf", "uniform_gamma": "sjf"}  # default teacher per workload
 
 # Seed ranges: training and evaluation never share a workload.
 EVAL_SEED_START = 10**12  # training uses seed·10⁶ + episode
@@ -202,15 +217,28 @@ def with_machines(env_kw: dict, n: int | None) -> dict:
 
 
 def with_rate(env_kw: dict, rate: float | None) -> dict:
-    """env_kw with Poisson arrivals at `rate` jobs per tick (unchanged if rate is None)."""
+    """env_kw with Poisson or Gamma arrivals at `rate` jobs per tick (unchanged if rate is None)."""
     if rate is None:
         return dict(env_kw)
     kind, _, params = env_kw["jobs"].partition(":")
-    if kind != "poisson" or not rate > 0:
-        raise ValueError(f"--rate needs Poisson arrivals and rate > 0 (got {kind}, {rate})")
+    if kind not in ("poisson", "gamma") or not rate > 0:
+        raise ValueError(f"--rate needs Poisson or Gamma arrivals and rate > 0 (got {kind}, {rate})")
     kv = dict(p.split("=") for p in params.split(",") if p)
     kv["rate"] = repr(float(rate))
-    return {**env_kw, "jobs": "poisson:" + ",".join(f"{k}={v}" for k, v in kv.items())}
+    return {**env_kw, "jobs": f"{kind}:" + ",".join(f"{k}={v}" for k, v in kv.items())}
+
+
+def with_dur_mean(env_kw: dict, mean: float | None) -> dict:
+    """env_kw with normal job durations of this mean (unchanged if mean is None).
+    Only for workloads whose machines spec already has dur_mean."""
+    if mean is None:
+        return dict(env_kw)
+    kind, _, params = env_kw["machines"].partition(":")
+    kv = dict(p.split("=") for p in params.split(",") if p)
+    if "dur_mean" not in kv or not mean > 0:
+        raise ValueError(f"--dur-mean needs a workload with normal durations (bimodal_uniform*) and mean > 0 (got {mean})")
+    kv["dur_mean"] = repr(float(mean))
+    return {**env_kw, "machines": f"{kind}:" + ",".join(f"{k}={v}" for k, v in kv.items())}
 
 
 def make_env(**overrides) -> SchedEnv:

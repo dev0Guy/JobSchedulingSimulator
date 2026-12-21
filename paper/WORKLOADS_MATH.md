@@ -76,9 +76,19 @@ The expected demand per resource is
 - $d_j$, $k_j$ and $u_{j,\cdot}$ are drawn independently. Size and length are **not** correlated.
 - The same seed gives the same jobs for every policy.
 
-### 3b. Variant: bimodal demand (`bimodal_uniform`, `bimodal_uniform_online`)
+### 3b. Variant: normal duration, bimodal demand (`bimodal_uniform`, `bimodal_uniform_online`)
 
-The durations and arrivals are the same as above. There is no dominant resource. Every job draws each resource's demand independently, from a mixture of two normals centered at 30 and 70:
+The arrivals are the same as above. The duration is a rounded normal, clamped to 1..15 ticks:
+```math
+Y_j \sim \mathcal{N}(0, 1), \qquad
+d_j = \min\big(15,\ \max\big(1,\ \mathrm{round}(\mu_d + 3\,Y_j)\big)\big)
+```
+
+- $\mu_d$ is the mean duration. It is 7 by default; change it with `--dur-mean`.
+- The standard deviation is 3 ticks, so about 68% of jobs last $\mu_d \pm 3$ ticks.
+- With $\mu_d = 7$ the clamp is 2 standard deviations below and 2.7 above, so $\mathbb{E}[d] \approx 7$.
+
+There is no dominant resource. Every job draws each resource's demand independently, from a mixture of two normals centered at 30 and 70:
 ```math
 M_{j,r} \sim U\lbrace 30, 70\rbrace, \qquad Z_{j,r} \sim \mathcal{N}(0, 1)
 ```
@@ -86,21 +96,30 @@ M_{j,r} \sim U\lbrace 30, 70\rbrace, \qquad Z_{j,r} \sim \mathcal{N}(0, 1)
 u_{j,r} = \min\big(100,\ \max\big(1,\ \mathrm{round}(M_{j,r} + 10\,Z_{j,r})\big)\big)
 ```
 
-- $u_{j,r}$, $M_{j,r}$ and $Z_{j,r}$ are drawn independently for every job $j$ and resource $r$.
+- $Y_j$, $M_{j,r}$ and $Z_{j,r}$ are drawn independently for every job $j$ and resource $r$.
 - The demand stays the same for every tick the job runs.
 - Its mean is $\mathbb{E}[u_r] = \tfrac12\cdot 30 + \tfrac12\cdot 70 = 50$. The clamp at 1 and 100 almost never applies: it is 3 standard deviations away.
 - So two "high" jobs (about 70 each) cannot share one resource on a machine, but a high job and a low job can.
 
 Load with $M = 2$ machines:
 ```math
-\rho = \frac{\lambda\cdot 4.1\cdot 50}{2\cdot 100} \approx 1.03\,\lambda
+\rho = \frac{\lambda\,\mu_d\cdot 50}{2\cdot 100} = \frac{\lambda\,\mu_d}{4} \;=\; 1.75\,\lambda \quad (\mu_d = 7)
 ```
 
-| $\lambda$ (`--rate`) | $\rho$ |
+This is the nominal load: it assumes the machines can be filled to 100%. Two jobs that both need about 70% of a resource cannot share a machine, so the real load is higher. With uniform 1–15 durations, the queue stopped draining at about half the nominal limit.
+
+| $\lambda$ (`--rate`) | nominal $\rho$ ($\mu_d = 7$) |
 |---|---|
-| 0.5 | 0.51 |
-| 0.9 | 0.92 |
-| 1.1 | 1.13 |
+| 0.3 | 0.53 |
+| 0.4 | 0.70 |
+| 0.5 | 0.88 |
+
+### 3c. Variant: uniform demand (`uniform_demand`, `uniform_demand_online`)
+
+The durations are the same as in 3b. Each resource's demand is drawn uniformly:
+```math
+u_{j,r} \sim U\lbrace 1,\dots,100\rbrace \quad \text{i.i.d. over } j \text{ and } r, \qquad \mathbb{E}[u_r] = 50.5
+```
 
 ## 4. Constraint a policy must satisfy
 

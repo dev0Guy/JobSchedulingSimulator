@@ -66,12 +66,15 @@ default), with the completion reward. `--rate` is a flag of `ppo.py`, and of
 (10-15 ticks), each with one dominant resource (25-50% of capacity, the other
 5-10%), all at tick 0, with the completion reward. `bimodal_online` is the same
 jobs arriving by Poisson (`--rate`). Why: see `WORKLOAD_LITERATURE.md`.
-`bimodal_uniform` and `bimodal_uniform_online` keep those durations but drop
-the dominant resource: each job's demand on each resource is drawn from a
-bimodal mixture (mode 30 or 70 with equal probability, plus Normal(0, 10),
-clamped to 1..100), independently per job and resource, and stays constant
-while the job runs. Mean demand is 50, so `--rate 0.9` gives load ~0.92 on 2
-machines. Formulas: `WORKLOADS_MATH.md`.
+`bimodal_uniform` and `bimodal_uniform_online` draw each job's duration
+from round(Normal(7, 3)) clamped to 1..15 ticks (`--dur-mean M` changes the
+mean; `ppo.py`, and `evaluate.py` for heuristics only) and have no dominant resource: each job's demand on
+each resource is drawn from a bimodal mixture (mode 30 or 70 with equal
+probability, plus Normal(0, 10), clamped to 1..100), independently per job and
+resource, and stays constant while the job runs. Nominal load is
+rate x dur_mean / 4 on 2 machines; packing waste makes the real load higher.
+`uniform_demand` and `uniform_demand_online` use the same durations with demand
+uniform on 1..100 per resource. Formulas: `WORKLOADS_MATH.md`.
 
 `evaluate.py --lookahead sjf` adds one-step lookahead (`paper/lookahead.py`):
 at each decision it tries the actions of sjf, area_first, fifo, best_fit and
