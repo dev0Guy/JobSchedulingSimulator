@@ -65,7 +65,9 @@ class PtrPolicy(MaskableActorCriticPolicy):
         return self.ptr(jobs, mach, valid, mask)  # masking is applied by the distribution
 
     def _dist(self, logits, action_masks):
-        d = self.action_dist.proba_distribution(action_logits=logits)
+        # float64: with ~1000 actions, float32 softmax can miss torch's simplex
+        # check (|sum - 1| < 1e-6) by rounding alone; NaNs still fail it.
+        d = self.action_dist.proba_distribution(action_logits=logits.double())
         if action_masks is not None:
             d.apply_masking(action_masks)
         return d
