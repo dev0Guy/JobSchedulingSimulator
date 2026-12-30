@@ -37,7 +37,7 @@ Always use ReleaseFast for real measurements; Debug is ~10–50× slower.
 |---|---|---|
 | `--machines <spec>` | machine capacities + job profiles | `random` |
 | `--jobs <spec>` | arrival process | `poisson` |
-| `--policy <spec>` | `fifo`, `fifo_strict`, `sjf`, `best_fit`, `tetris`, `tetris_srpt[:weight=w]`, `packer`, `area_first`, `sjf_tetris`, `sjf_best_fit`, `random` | `fifo` |
+| `--policy <spec>` | `fifo`, `fifo_strict`, `sjf`, `best_fit`, `tetris`, `tetris_srpt[:weight=w]`, `packer`, `area_first`, `sjf_tetris`, `sjf_best_fit`, `adaptive_fit`, `random` | `fifo` |
 | `--observe <spec>` | `viz`, `metrics`, `log` (repeatable) | none |
 | `--res`, `--ticks`, `--pool` | resources, horizon, waiting slots | 10, 100, 128 |
 | `--reward <spec>` | `neg_in_system`, `neg_waiting`, `slowdown`, `makespan`, `zero` | `neg_in_system` |
@@ -90,6 +90,7 @@ Arrivals and profiles are independent: any `--jobs` works with any `--machines`.
 | `area_first` | smallest duration × demand that fits now | completion time on packing |
 | `sjf_tetris` | shortest job; equal durations by `tetris` alignment | completion time, then packing |
 | `sjf_best_fit` | shortest job; equal durations by least capacity left | completion time, then packing |
+| `adaptive_fit` | short jobs, more strongly with a long queue, traded against job size and tight fit; all weights are options | completion time and packing at 70–100 % load |
 | `random` | random legal placement | sanity baseline |
 
 [heuristics.md](heuristics.md) explains each one in detail, including several

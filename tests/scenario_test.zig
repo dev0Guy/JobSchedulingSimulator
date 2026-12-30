@@ -1114,11 +1114,73 @@ test "scenario: first placement of every heuristic (docs/heuristics.md)" {
         .{ P.Packer, 2, 0 },
         .{ P.SjfTetris, 2, 1 },
         .{ P.SjfBestFit, 2, 1 },
+        .{ P.AdaptiveFit, 2, 1 },
     }) |c| {
         var p = c[0]{};
         defer sched.ports.policy.deinitIfAny(c[0], &p);
         const act = p.decide(&st);
         try testing.expectEqual(sim.slotOf(c[1]), act.place.slot);
         try testing.expectEqual(@as(u32, c[2]), act.place.machine);
+    }
+}
+
+test "scenario: whole schedule of every heuristic (docs/heuristics.md)" {
+    // Same jobs and machines as above, played to the end. {start, machine} of A..D.
+    const jobs = [_]JobSpec{
+        .{ .dur = 4, .demand = &.{ 50, 20 } },
+        .{ .dur = 2, .demand = &.{ 20, 30 } },
+        .{ .dur = 2, .demand = &.{ 45, 60 } },
+        .{ .dur = 6, .demand = &.{ 30, 70 } },
+    };
+    const P = A.policies;
+    const S = [4][2]i64;
+    inline for (.{
+        .{ P.FifoBackfill, S{ .{ 0, 0 }, .{ 0, 0 }, .{ 0, 1 }, .{ 2, 0 } }, 8 },
+        .{ P.FifoStrict, S{ .{ 0, 0 }, .{ 0, 0 }, .{ 0, 1 }, .{ 2, 0 } }, 8 },
+        .{ P.ShortestFirst, S{ .{ 0, 1 }, .{ 0, 0 }, .{ 0, 0 }, .{ 2, 0 } }, 8 },
+        .{ P.AreaFirst, S{ .{ 0, 1 }, .{ 0, 0 }, .{ 0, 0 }, .{ 2, 0 } }, 8 },
+        .{ P.BestFit, S{ .{ 0, 0 }, .{ 2, 1 }, .{ 0, 1 }, .{ 0, 0 } }, 6 },
+        .{ P.Tetris, S{ .{ 0, 0 }, .{ 2, 0 }, .{ 0, 0 }, .{ 0, 1 } }, 6 },
+        .{ P.TetrisSrpt, S{ .{ 0, 0 }, .{ 2, 1 }, .{ 0, 1 }, .{ 0, 0 } }, 6 },
+        .{ P.Packer, S{ .{ 0, 0 }, .{ 2, 0 }, .{ 0, 0 }, .{ 0, 1 } }, 6 },
+        .{ P.SjfTetris, S{ .{ 0, 0 }, .{ 0, 0 }, .{ 0, 1 }, .{ 2, 1 } }, 8 },
+        .{ P.SjfBestFit, S{ .{ 0, 0 }, .{ 0, 0 }, .{ 0, 1 }, .{ 2, 0 } }, 8 },
+        .{ P.AdaptiveFit, S{ .{ 0, 0 }, .{ 2, 1 }, .{ 0, 1 }, .{ 0, 0 } }, 6 },
+    }) |c| {
+        var sim = Sim{ .script = .{ .caps = &.{ 100, 100, 60, 80 }, .n_res = 2, .jobs = &jobs } };
+        try sim.start(cfg1(2, 8));
+        defer sim.deinit();
+        var p = c[0]{};
+        defer sched.ports.policy.deinitIfAny(c[0], &p);
+        var steps: usize = 0;
+        while (!sim.eng.done()) : (steps += 1) {
+            try testing.expect(steps < 100);
+            const st = sim.eng.state();
+            _ = try sim.eng.step(p.decide(&st));
+        }
+        for (c[1], 0..) |want, id| {
+            try testing.expectEqual(want[0], sim.rec.tickOf(@intCast(id)).?);
+            try testing.expectEqual(want[1], @as(i64, sim.rec.machineOf(@intCast(id)).?));
+        }
+        try testing.expectEqual(@as(i64, c[2]), sim.eng.stats.makespan);
+        try testing.expectEqual(@as(usize, 0), sim.rec.illegal);
+    }
+}
+
+test "scenario: adaptive_fit prefers short jobs only when the queue is long" {
+    // One machine, one resource. L (4 ticks, 90) and S (2 ticks, 70) do not fit together.
+    // Without the length term: L = ln .9 + .9 - 2*.1 = .595, S = ln .7 + .7 - 2*.3 = -.257.
+    // Length costs L .5*ln(1+n)*(ln 4 - ln 2) more: .38 with 2 jobs waiting (L wins by .47),
+    // .89 with 12 (S wins by .04). The fillers (8 ticks, 70) score below S.
+    const filler = JobSpec{ .dur = 8, .demand = &.{70} };
+    const jobs = [_]JobSpec{ .{ .dur = 4, .demand = &.{90} }, .{ .dur = 2, .demand = &.{70} } } ++ @as([10]JobSpec, @splat(filler));
+    inline for (.{ .{ 2, 0 }, .{ 12, 1 } }) |c| {
+        var sim = Sim{ .script = .{ .caps = &.{100}, .n_res = 1, .jobs = jobs[0..c[0]] } };
+        try sim.start(cfg1(1, 8));
+        defer sim.deinit();
+        var p = A.policies.AdaptiveFit{};
+        defer p.deinit();
+        const st = sim.eng.state();
+        try testing.expectEqual(sim.slotOf(c[1]), p.decide(&st).place.slot);
     }
 }

@@ -295,6 +295,7 @@ pub const policy_types = .{
     A.policies.AreaFirst,
     A.policies.SjfTetris,
     A.policies.SjfBestFit,
+    A.policies.AdaptiveFit,
 };
 
 pub fn hasPolicy(name: []const u8) bool {
@@ -393,6 +394,8 @@ pub const list_text =
     \\  area_first   smallest duration x demand that fits now (completion time on packing)
     \\  sjf_tetris   sjf, ties in duration broken by tetris alignment
     \\  sjf_best_fit sjf, ties in duration broken by least capacity left
+    \\  adaptive_fit dur=0 queue=0.5 size=1 peak=1 left=2 imbalance=0 align=0 age=0: short jobs
+    \\               first (more so with a long queue), traded against size and tight fit
     \\  best_fit     (job, machine) pair leaving least free capacity
     \\  random       random legal placement
     \\  tetris       (job, machine) pair whose demand best aligns with free capacity over time

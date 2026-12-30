@@ -11,6 +11,7 @@ pub const policies = struct {
     pub const AreaFirst = @import("adapters/policies/sjf_pack.zig").AreaFirst;
     pub const SjfTetris = @import("adapters/policies/sjf_pack.zig").SjfTetris;
     pub const SjfBestFit = @import("adapters/policies/sjf_pack.zig").SjfBestFit;
+    pub const AdaptiveFit = @import("adapters/policies/adaptive_fit.zig").AdaptiveFit;
 };
 
 pub const arrivals = struct {

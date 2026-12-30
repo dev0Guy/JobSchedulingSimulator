@@ -45,7 +45,7 @@ from ptrmcts import (REWARDS, WORKLOADS, EVAL_SEED_START, with_reward, MCTS, Poi
 from sched_env import SchedEnv
 
 BUILTIN = ["fifo", "sjf", "best_fit", "tetris", "tetris_srpt", "packer",
-           "area_first", "sjf_tetris", "sjf_best_fit", "random"]
+           "area_first", "sjf_tetris", "sjf_best_fit", "adaptive_fit", "random"]
 
 
 def read_trace(path: Path) -> tuple[dict, dict]:
