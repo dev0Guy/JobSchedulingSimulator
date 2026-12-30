@@ -20,18 +20,19 @@ evaluate.py can check.
 from __future__ import annotations
 
 import argparse
+import ctypes as C
 import hashlib
 import json
 from pathlib import Path
 
 import gymnasium as gym
-
+import numpy as np
 import torch
 from sb3_contrib.common.maskable.distributions import MaskableCategoricalDistribution
 from sb3_contrib.common.maskable.policies import MaskableActorCriticPolicy
 
 from ptrmcts import REWARDS, TRAIN_SEED_BLOCK, WORKLOADS, with_reward, PointerNet, env_config, with_jobs, with_machines, with_rate, with_dur_mean, train_seed_range, truncation_penalty, atomic_write, ppo_meta_path
-from sched_env import SchedEnv
+from sched_env import SchedEnv, _lib
 
 
 def obs_to_net(obs: dict) -> tuple:
@@ -90,28 +91,94 @@ class PtrPolicy(MaskableActorCriticPolicy):
         return self._run(obs)[1][:, None]
 
 
+def reward_curve(env: SchedEnv, policy: str, seed: int) -> tuple[np.ndarray, np.ndarray]:
+    """Play one episode with a built-in policy: the tick after every step and
+    the reward collected up to it. Skips building observations (faster than env.step)."""
+    env.reset(seed=seed)
+    lib, h, res, name = env._lib, env._h, _lib.SimStep(), policy.encode()
+    ticks, total = [lib.sim_now(h)], [0.0]
+    while not (res.terminated or res.truncated):
+        if lib.sim_step(h, lib.sim_policy_action(h, name), C.byref(res)) != 0:
+            raise RuntimeError(f"baseline {policy!r} could not step")
+        ticks.append(lib.sim_now(h))
+        total.append(total[-1] + res.reward)
+    # placements do not move the clock: keep the last total of every tick
+    t, c = np.array(ticks), np.array(total)
+    last = np.append(t[1:] != t[:-1], True)
+    return t[last], c[last]
+
+
 class TrainEnv(gym.Wrapper):
     """Seeds each episode from the training block, scales the reward and adds
-    the cut-off penalty on truncation (training signal only)."""
+    the cut-off penalty on truncation (training signal only).
 
-    def __init__(self, env_kw: dict, seeds: range, offset: int, stride: int, scale: float, trunc_penalty: float):
+    baseline (a built-in policy, e.g. "sjf"): the reward becomes how much
+    better than the baseline we do on the same episode, tick by tick,
+
+        r_t - r_t(baseline)
+
+    With the completion reward that is (jobs in the system under sjf) - (jobs
+    in the system now), and an episode sums to sjf's total completion time
+    minus ours: positive = better than sjf. What the baseline still had to pay
+    after our last step is added to that step. The last step's info has
+    `vs_baseline`, that sum divided by the baseline's total (0.05 = 5% better)."""
+
+    def __init__(self, env_kw: dict, seeds: range, offset: int, stride: int, scale: float, trunc_penalty: float,
+                 baseline: str | None = None):
         super().__init__(SchedEnv(**env_kw))
         self.seeds, self.k, self.stride = seeds, offset, stride
         self.scale, self.trunc_penalty = scale, trunc_penalty
+        self.baseline = baseline
+        self.base_env = SchedEnv(**env_kw) if baseline else None
 
     def reset(self, *, seed=None, options=None):
         s = self.seeds[self.k % len(self.seeds)]
         self.k += self.stride
-        return self.env.reset(seed=s, options=options)
+        out = self.env.reset(seed=s, options=options)
+        if self.baseline:
+            self.curve = reward_curve(self.base_env, self.baseline, s)
+            self.paid = self.gain = 0.0  # baseline reward already subtracted; sum of our differences
+        return out
 
     def step(self, action):
         obs, r, term, trunc, info = self.env.step(int(action))
         if trunc and not term and self.trunc_penalty:
             r += truncation_penalty(self.env, self.trunc_penalty)
+        if self.baseline:
+            ticks, total = self.curve
+            now = self.env._lib.sim_now(self.env._h)
+            due = total[-1] if term or trunc else float(np.interp(now, ticks, total))
+            r -= due - self.paid
+            self.paid = due
+            self.gain += r
+            if term or trunc:
+                info["vs_baseline"] = self.gain / max(abs(total[-1]), 1.0)
         return obs, r / self.scale, term, trunc, info
 
     def action_masks(self):
         return self.env.action_masks()
+
+
+def log_vs_baseline(name: str):
+    """Callback: prints `vs_<name>_pct`, the mean % better (+) or worse (-) than
+    the baseline over the last 100 training episodes (sampled actions, so
+    usually a bit below what evaluate.py's greedy policy gets)."""
+    from collections import deque
+
+    from stable_baselines3.common.callbacks import BaseCallback
+
+    class Log(BaseCallback):
+        def __init__(self):
+            super().__init__()
+            self.last = deque(maxlen=100)
+
+        def _on_step(self) -> bool:
+            self.last.extend(100 * i["vs_baseline"] for i in self.locals["infos"] if "vs_baseline" in i)
+            if self.last:
+                self.logger.record(f"rollout/vs_{name}_pct", float(np.mean(self.last)))
+            return True
+
+    return Log()
 
 
 def save_model(model, out: Path, meta: dict) -> None:
@@ -151,8 +218,9 @@ def main():
     ap.add_argument("--conv-layers", type=int, default=3, help="extra 1x3 conv layers in the grid encoder")
     ap.add_argument("--channels", type=int, default=64, help="filters per conv layer of the grid encoder")
     ap.add_argument("--no-pool", action="store_true", help="no 1x3 max/avg pools in the grid encoder")
-    ap.add_argument("--reward", choices=list(REWARDS), default=None,
-                    help="override the workload's reward; completion = minus the sum of (completion - arrival) over jobs")
+    ap.add_argument("--reward", choices=[*REWARDS, "vs_sjf"], default=None,
+                    help="override the workload's reward; completion = minus the sum of (completion - arrival) over jobs; "
+                         "vs_sjf = completion compared to sjf on the same episode (positive = better than sjf)")
     ap.add_argument("--net", default="256,256", help="--policy mlp: hidden sizes")
     ap.add_argument("--reward-scale", type=float, default=10.0)
     ap.add_argument("--trunc-penalty", type=float, default=1.0)
@@ -174,11 +242,13 @@ def main():
     from sb3_contrib import MaskablePPO
     from stable_baselines3.common.vec_env import DummyVecEnv, VecNormalize
 
-    env_kw = with_reward(with_rate(with_machines(with_jobs(env_config(args.psplib, args.workload), args.jobs, args.jobs_min), args.machines), args.rate), args.reward)
+    env_kw = with_reward(with_rate(with_machines(with_jobs(env_config(args.psplib, args.workload), args.jobs, args.jobs_min), args.machines), args.rate),
+                         "completion" if args.reward == "vs_sjf" else args.reward)
+    baseline = "sjf" if args.reward == "vs_sjf" else None
     env_kw = with_dur_mean(env_kw, args.dur_mean)
     seeds = train_seed_range(args.seed, TRAIN_SEED_BLOCK)
     venv = DummyVecEnv([
-        (lambda i=i: TrainEnv(env_kw, seeds, i, args.envs, args.reward_scale, args.trunc_penalty))
+        (lambda i=i: TrainEnv(env_kw, seeds, i, args.envs, args.reward_scale, args.trunc_penalty, baseline))
         for i in range(args.envs)])
     if not args.no_norm_reward:  # scale rewards by the running std of the discounted return
         venv = VecNormalize(venv, norm_obs=False, norm_reward=True, gamma=args.gamma)
@@ -195,7 +265,7 @@ def main():
         n_epochs=args.epochs, gamma=args.gamma, gae_lambda=args.gae_lambda, clip_range=args.clip,
         ent_coef=args.ent_coef, vf_coef=args.vf_coef, max_grad_norm=args.max_grad_norm,
         policy_kwargs=pkw, seed=args.seed, device=args.device, verbose=1)
-    model.learn(total_timesteps=args.steps)
+    model.learn(total_timesteps=args.steps, callback=log_vs_baseline(baseline) if baseline else None)
     out = Path(args.out)
     if not out.suffix:
         out = out.with_suffix(".zip")

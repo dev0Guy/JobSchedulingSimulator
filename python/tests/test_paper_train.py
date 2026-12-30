@@ -702,3 +702,79 @@ def test_uniform_gamma_workload():
         done, steps = term or trunc, steps + 1
     env.close()
     assert steps > 500
+
+
+def _plain_return(kw, act, seed):
+    """Return of one episode under the env's own reward (minus total completion time)."""
+    from sched_env import SchedEnv
+    e = SchedEnv(**kw)
+    e.reset(seed=seed)
+    total, done = 0.0, False
+    while not done:
+        _, r, term, trunc, _ = e.step(act(e))
+        total += r
+        done = term or trunc
+    return total
+
+
+def test_vs_sjf_reward_sums_to_completion_time_saved():
+    from ppo import TrainEnv
+    from ptrmcts import env_config, train_seed_range, with_jobs, with_machines
+    kw = with_machines(with_jobs(env_config(None, "uniform_gamma"), 40), 2)
+    seeds = train_seed_range(1, 100)
+    env = TrainEnv(kw, seeds, offset=0, stride=1, scale=10.0, trunc_penalty=1.0, baseline="sjf")
+
+    def episode(policy):
+        env.reset()
+        rs, done = [], False
+        while not done:
+            _, r, term, trunc, info = env.step(env.env.policy_action(policy))
+            rs.append(r)
+            done = term or trunc
+        return np.array(rs), info
+
+    # playing sjf itself: zero at every step, not only in total
+    rs, info = episode("sjf")
+    assert np.allclose(rs, 0) and info["vs_baseline"] == pytest.approx(0)
+    # any other policy: sjf's total completion time minus ours, on the same seed
+    for k, name in enumerate(["random", "sjf_best_fit", "tetris", "fifo"], start=1):
+        rs, info = episode(name)
+        sjf = _plain_return(kw, lambda e: e.policy_action("sjf"), seeds[k])
+        own = _plain_return(kw, lambda e: e.policy_action(name), seeds[k])
+        assert rs.sum() * 10.0 == pytest.approx(own - sjf) and own != sjf
+        assert info["vs_baseline"] == pytest.approx((own - sjf) / -sjf)
+
+
+def test_vs_sjf_reward_pays_the_rest_when_cut_off():
+    from ppo import TrainEnv
+    from ptrmcts import ENV_KW, train_seed_range
+    kw = {**ENV_KW, "reward": "neg_in_system", "max_ticks": 60}
+    seeds = train_seed_range(1, 10)
+    env = TrainEnv(kw, seeds, offset=0, stride=1, scale=1.0, trunc_penalty=1.0, baseline="sjf")
+    env.reset()
+    total, done = 0.0, False
+    while not done:  # never place anything
+        _, r, term, trunc, info = env.step(env.action_space.n - 1)
+        total += r
+        done = term or trunc
+    assert trunc and total < 0
+    own = _plain_return(kw, lambda e: e.action_space.n - 1, seeds[0]) + truncation_penalty(env.env, 1.0)
+    assert total == pytest.approx(own - _plain_return(kw, lambda e: e.policy_action("sjf"), seeds[0]))
+
+
+def test_ppo_trains_and_evaluates_with_vs_sjf_reward(tmp_path, monkeypatch, capsys):
+    pytest.importorskip("sb3_contrib")
+    import evaluate
+    import json
+    import ppo
+    out = tmp_path / "m.zip"
+    monkeypatch.setattr(sys, "argv", ["ppo.py", "--workload", "uniform_gamma", "--reward", "vs_sjf", "--jobs", "6", "--machines", "2",
+                                      "--steps", "128", "--envs", "2", "--n-steps", "64", "--batch", "32", "--epochs", "1",
+                                      "--out", str(out)])
+    ppo.main()
+    assert "vs_sjf_pct" in capsys.readouterr().out
+    monkeypatch.setattr(sys, "argv", ["evaluate.py", "--ppo", str(out), "--episodes", "1", "--policies", "sjf", "--sims", "0",
+                                      "--out", str(tmp_path / "e.json")])
+    evaluate.main()
+    d = json.loads((tmp_path / "e.json").read_text())
+    assert d["env"]["reward"] == "neg_in_system" and "ppo" in d["episodes"]

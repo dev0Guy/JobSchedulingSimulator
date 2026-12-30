@@ -40,6 +40,15 @@ return is minus the total completion time (done tick - arrival tick).
 The grid encoder now has 64 channels and 1x3 max/avg pools by default
 (`--channels`, `--no-pool`); old checkpoints keep their own settings.
 
+`ppo.py --reward vs_sjf` is the completion reward compared to sjf. Every
+training episode is first played by sjf, and each tick pays
+(jobs in the system under sjf) - (jobs in the system now). An episode sums to
+sjf's total completion time minus the model's: 0 = as good as sjf, positive =
+better. The training log shows it as `vs_sjf_pct` (mean % better than sjf, last
+100 episodes, sampled actions). The best policy is the same as with
+`completion`; subtracting sjf only removes the part of the reward that comes
+from an episode being easy or hard. Evaluate the model as usual.
+
 `--workload packing_small` is the same with demand 15-55%, about 3 jobs per
 round. Greedy packing is furthest from optimal there (tetris misses the
 optimum in 28% of 10-job episodes), so it is the scenario where a learned
