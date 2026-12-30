@@ -40,6 +40,14 @@ return is minus the total completion time (done tick - arrival tick).
 The grid encoder now has 64 channels and 1x3 max/avg pools by default
 (`--channels`, `--no-pool`); old checkpoints keep their own settings.
 
+`optimal.py` (needs `pip install ortools`) looks for the best possible schedule
+of an episode and proves a limit no schedule can beat, for arrivals over time
+and several machines. It knows all future arrivals, so it is a reference
+point, not an online policy. Up to ~15 jobs it usually proves the optimum; with 100
+jobs it gives a good schedule and a bound:
+
+    python paper/optimal.py --jobs 100 --machines 2 --episodes 20 --time-limit 60
+
 `ppo.py --policy cnn3` trains a different network (`Cnn3Net` in ptrmcts.py,
 419k weights): a 1 x 20 conv along time and two rounds of max pool + small
 conv give 128 features per job and machine, a second stage expands them to
