@@ -40,6 +40,13 @@ return is minus the total completion time (done tick - arrival tick).
 The grid encoder now has 64 channels and 1x3 max/avg pools by default
 (`--channels`, `--no-pool`); old checkpoints keep their own settings.
 
+`ppo.py --policy cnn3` trains a different network (`Cnn3Net` in ptrmcts.py,
+419k weights): a 1 x 20 conv along time and two rounds of max pool + small
+conv give 128 features per job and machine, a second stage expands them to
+1024 and pools over the whole queue, and a third combines each job with that
+summary. Each placement is also scored on the space it would leave on the
+machine. evaluate.py loads it like any other PPO model.
+
 `ppo.py --reward vs_sjf` is the completion reward compared to sjf. Every
 training episode is first played by sjf, and each tick pays
 (jobs in the system under sjf) - (jobs in the system now). An episode sums to

@@ -9,7 +9,8 @@ same max_ticks cut-off penalty as train.py. Illegal actions are masked through
 env.action_masks(). The policy is the pointer net itself (PtrPolicy: same
 PointerNet as train.py, its logits as the action distribution and its value
 head as the critic), so ptr vs PPO compares training algorithms, not
-architectures. `--policy mlp` uses sb3's flat MultiInputPolicy instead.
+architectures. `--policy cnn3` swaps in the three-stage CNN (Cnn3Net) and
+`--policy mlp` uses sb3's flat MultiInputPolicy instead.
 Rewards are normalized by a running return std (VecNormalize).
 
 Training episodes use seeds from the --seed block (seed·10⁶ + 0, 1, ...),
@@ -31,7 +32,7 @@ import torch
 from sb3_contrib.common.maskable.distributions import MaskableCategoricalDistribution
 from sb3_contrib.common.maskable.policies import MaskableActorCriticPolicy
 
-from ptrmcts import REWARDS, TRAIN_SEED_BLOCK, WORKLOADS, with_reward, PointerNet, env_config, with_jobs, with_machines, with_rate, with_dur_mean, train_seed_range, truncation_penalty, atomic_write, ppo_meta_path
+from ptrmcts import REWARDS, TRAIN_SEED_BLOCK, WORKLOADS, with_reward, Cnn3Net, PointerNet, env_config, with_jobs, with_machines, with_rate, with_dur_mean, train_seed_range, truncation_penalty, atomic_write, ppo_meta_path
 from sched_env import SchedEnv, _lib
 
 
@@ -45,7 +46,8 @@ def obs_to_net(obs: dict) -> tuple:
 
 
 class PtrPolicy(MaskableActorCriticPolicy):
-    """MaskablePPO policy whose actor and critic are one PointerNet."""
+    """MaskablePPO policy whose actor and critic are one network: PointerNet,
+    or Cnn3Net if ptr_kw has net="cnn3"."""
 
     def __init__(self, *args, ptr_kw: dict | None = None, **kw):
         self.ptr_kw = ptr_kw or {}
@@ -53,7 +55,9 @@ class PtrPolicy(MaskableActorCriticPolicy):
 
     def _build(self, lr_schedule) -> None:
         n_res, n_ticks = self.observation_space["jobs"].shape[1:]
-        self.ptr = PointerNet(n_res, n_ticks, **self.ptr_kw)
+        kw = dict(self.ptr_kw)
+        net = {"ptr": PointerNet, "cnn3": Cnn3Net}[kw.pop("net", "ptr")]
+        self.ptr = net(n_res, n_ticks, **kw)
         self.action_dist = MaskableCategoricalDistribution(int(self.action_space.n))
         self.optimizer = self.optimizer_class(self.ptr.parameters(), lr=lr_schedule(1), **self.optimizer_kwargs)
 
@@ -210,7 +214,9 @@ def main():
     ap.add_argument("--vf-coef", type=float, default=0.5)
     ap.add_argument("--max-grad-norm", type=float, default=0.5)
     ap.add_argument("--no-norm-reward", action="store_true", help="disable VecNormalize reward scaling")
-    ap.add_argument("--policy", choices=["ptr", "mlp"], default="ptr")
+    ap.add_argument("--policy", choices=["ptr", "cnn3", "mlp"], default="ptr",
+                    help="ptr: pointer net; cnn3: three-stage CNN with leftover-space input (fixed sizes: "
+                         "--d-model, --layers, --mixer, --conv-layers, --channels, --no-pool do not apply); mlp: sb3's flat MLP")
     ap.add_argument("--d-model", type=int, default=64)
     ap.add_argument("--layers", type=int, default=2, help="mixing blocks (DeepSets or transformer layers)")
     ap.add_argument("--mixer", choices=["deepsets", "transformer"], default="deepsets",
@@ -252,9 +258,9 @@ def main():
         for i in range(args.envs)])
     if not args.no_norm_reward:  # scale rewards by the running std of the discounted return
         venv = VecNormalize(venv, norm_obs=False, norm_reward=True, gamma=args.gamma)
-    if args.policy == "ptr":
+    if args.policy in ("ptr", "cnn3"):
         import ppo  # pickle the class as ppo.PtrPolicy, not __main__.PtrPolicy, so evaluate.py can load it
-        policy, pkw = ppo.PtrPolicy, {"ptr_kw": {"d": args.d_model, "layers": args.layers,
+        policy, pkw = ppo.PtrPolicy, {"ptr_kw": {"net": "cnn3"} if args.policy == "cnn3" else {"d": args.d_model, "layers": args.layers,
                                                 "mixer": args.mixer, "conv_layers": args.conv_layers,
                                                 "channels": args.channels, "pool": not args.no_pool}}
     else:

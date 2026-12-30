@@ -409,6 +409,125 @@ class PointerNet(nn.Module):
         return cls(d.n_res, d.n_ticks, **kw)
 
 
+class DepthwiseTicks(nn.Module):
+    """nn.Conv2d(d, d, (1, k), padding=(0, pad), groups=d) written as a sum of
+    k shifted products: same weights, init and result, without PyTorch's very
+    slow CPU kernel for small depthwise convolutions."""
+
+    def __init__(self, d: int, k: int, pad: int = 0):
+        super().__init__()
+        self.k, self.pad = k, pad
+        self.weight = nn.Parameter(torch.empty(d, k).uniform_(-k ** -0.5, k ** -0.5))
+        self.bias = nn.Parameter(torch.empty(d).uniform_(-k ** -0.5, k ** -0.5))
+
+    def forward(self, x):  # (N, d, n_res, L) -> (N, d, n_res, L + 2 pad - k + 1)
+        x = F.pad(x, (self.pad, self.pad))
+        L = x.shape[-1] - self.k + 1
+        out = self.bias[:, None, None]
+        for i in range(self.k):
+            out = out + self.weight[:, i, None, None] * x[..., i:i + L]
+        return out
+
+
+class TickCNN(nn.Module):
+    """Encoder of (n_res, n_ticks) grids given as two channels, used and free
+    capacity (both, so that max pooling keeps the fullest tick as well as the
+    emptiest). Every filter runs along time on each resource separately, with
+    the same weights for all resources, jobs and machines:
+
+        1 x n_ticks conv, d filters, padded: keeps n_ticks ticks
+        2 x [1x2 max pool -> separable 1x3 conv]: n_ticks/4 ticks
+        depthwise conv over the ticks left: one value per filter and resource
+
+    (N, 2, n_res, n_ticks) -> (N, n_res * d)"""
+
+    def __init__(self, n_ticks: int, d: int):
+        super().__init__()
+        if n_ticks < 4:
+            raise ValueError(f"cnn3 needs n_ticks >= 4 (got {n_ticks})")
+        self.pad = ((n_ticks - 1) // 2, n_ticks // 2)
+        self.first = nn.Conv2d(2, d, (1, n_ticks))
+        self.small = nn.ModuleList(nn.Sequential(
+            nn.MaxPool2d((1, 2)),
+            DepthwiseTicks(d, 3, pad=1), nn.Conv2d(d, d, 1), nn.ReLU()) for _ in range(2))
+        self.ticks = DepthwiseTicks(d, n_ticks // 2 // 2)
+
+    def forward(self, x):
+        x = torch.relu(self.first(F.pad(x, self.pad)))
+        for layer in self.small:
+            x = layer(x)
+        return torch.relu(self.ticks(x)).flatten(1)
+
+
+class Cnn3Net(nn.Module):
+    """Three-stage CNN policy (ppo.py --policy cnn3), same inputs and outputs
+    as PointerNet:
+
+        1. TickCNN + merge: every job and machine -> d features
+        2. 1x1 conv to `wide` features on each of them, then pooled over all
+           (max of the wide features, mean of the d features) and squeezed
+           into one summary of d numbers, as in PointNet (Qi et al. 2017)
+        3. 1x1 conv on each job/machine's own features + the summary
+
+    A placement is scored by an MLP on the job, the machine and the leftover
+    space (machine free - job demand, through the same TickCNN). Wait and
+    value read the summary. Pooling makes it independent of the number and
+    the order of jobs. The 1x1 convs are written as nn.Linear on the last axis
+    (the same operation).
+
+    Only occupied slots and pairs where the job fits now are encoded: other
+    pairs can never be legal, and get the score NO_FIT."""
+
+    NO_FIT = -1e8
+
+    def __init__(self, n_res: int, n_ticks: int, d: int = 128, wide: int = 1024):
+        super().__init__()
+        self.n_res, self.n_ticks, self.d = n_res, n_ticks, d
+        self.grid = TickCNN(n_ticks, d)
+        self.merge = nn.Linear(n_res * d + JOB_EXTRA, d)
+        self.type_emb = nn.Parameter(torch.zeros(2, d))  # job / machine
+        self.cnn2 = nn.Linear(d, wide)
+        self.squeeze = nn.Linear(wide + d, d)
+        self.cnn3 = nn.Linear(2 * d, d)
+        self.pair = nn.Sequential(nn.Linear(3 * d, d // 2), nn.ReLU(), nn.Linear(d // 2, 1))
+        self.wait = nn.Linear(d, 1)
+        self.value = nn.Sequential(nn.Linear(d, d // 2), nn.ReLU(), nn.Linear(d // 2, 1))
+
+    def encode(self, used, extra=None, kind: int | None = None):
+        """(N, n_res, n_ticks) used capacity -> (N, d)"""
+        h = self.grid(torch.stack([used, 1 - used], 1))
+        if extra is None:
+            extra = h.new_zeros(len(h), JOB_EXTRA)
+        h = self.merge(torch.cat([h, extra], 1))
+        return torch.relu(h if kind is None else h + self.type_emb[kind])
+
+    def forward(self, jobs, mach, valid, mask):
+        """See PointerNet.forward."""
+        B, J, _ = jobs.shape
+        M, R, T = mach.shape[1], self.n_res, self.n_ticks
+        demand = jobs[..., :R * T].reshape(B, J, R, T)
+        free = mach.reshape(B, M, R, T)
+        hj = jobs.new_zeros(B, J, self.d)
+        hj[valid] = self.encode(demand[valid], jobs[..., R * T:][valid], 0).to(hj.dtype)
+        hm = self.encode(1 - free.flatten(0, 1), kind=1).reshape(B, M, self.d)
+
+        h = torch.cat([hj, hm], 1)
+        keep = torch.cat([valid, valid.new_ones(B, M)], 1)[..., None]
+        top = torch.relu(self.cnn2(h)).masked_fill(~keep, 0).max(1).values  # relu >= 0: empty slots never win
+        mean = (h * keep).sum(1) / keep.sum(1)
+        q = torch.relu(self.squeeze(torch.cat([top, mean], 1)))
+        h = h + torch.relu(self.cnn3(torch.cat([h, q[:, None].expand_as(h)], -1)))
+
+        left = free[:, None] - demand[:, :, None]  # (B, J, M, R, T)
+        fits = (left > -1e-6).all(-1).all(-1) & valid[..., None]
+        b, j, m = fits.nonzero(as_tuple=True)
+        s = self.pair(torch.cat([h[b, j], h[b, J + m], self.encode(1 - left[b, j, m])], 1)).squeeze(1)
+        scores = jobs.new_full((B, J, M), self.NO_FIT)
+        scores[b, j, m] = s.to(scores.dtype)
+        logits = torch.cat([scores.reshape(B, J * M), self.wait(q)], 1).masked_fill(~mask, float("-inf"))
+        return logits, self.value(q).squeeze(-1)
+
+
 # Value transform (MuZero, Pohlen et al. 2018): the value head predicts
 # h(G) instead of the return G. With gamma near 1 returns span a wide range
 # (and cut-off penalties are large); h squashes them so the value loss stays

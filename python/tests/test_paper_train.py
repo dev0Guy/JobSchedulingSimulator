@@ -778,3 +778,88 @@ def test_ppo_trains_and_evaluates_with_vs_sjf_reward(tmp_path, monkeypatch, caps
     evaluate.main()
     d = json.loads((tmp_path / "e.json").read_text())
     assert d["env"]["reward"] == "neg_in_system" and "ppo" in d["episodes"]
+
+
+def _cnn3_batch(n_steps=60):
+    """Real observations (random play, 2 machines, 12 slots) as network inputs."""
+    import torch
+    from ppo import obs_to_net
+    from ptrmcts import env_config, with_jobs, with_machines
+    from sched_env import SchedEnv
+    env = SchedEnv(**with_machines(with_jobs(env_config(None, "uniform_gamma"), 12), 2))
+    obs, _ = env.reset(seed=3)
+    seen, masks = [], []
+    for _ in range(n_steps):
+        seen.append(obs)
+        masks.append(env.action_masks())
+        obs, _, term, trunc, _ = env.step(env.policy_action("random"))
+        if term or trunc:
+            obs, _ = env.reset(seed=4)
+    batch = {k: torch.as_tensor(np.stack([o[k] for o in seen])) for k in seen[0]}
+    return (*obs_to_net(batch), torch.as_tensor(np.stack(masks)))
+
+
+def test_depthwise_ticks_equals_torch_depthwise_conv():
+    import torch
+    from ptrmcts import DepthwiseTicks
+    for k, pad in ((3, 1), (5, 0)):
+        ours, ref = DepthwiseTicks(8, k, pad), torch.nn.Conv2d(8, 8, (1, k), padding=(0, pad), groups=8)
+        ref.weight.data = ours.weight.data[:, None, None].clone()
+        ref.bias.data = ours.bias.data.clone()
+        x = torch.rand(4, 8, 2, 5)
+        assert torch.allclose(ours(x), ref(x), atol=1e-6)
+
+
+def test_cnn3_size_and_every_weight_is_trained():
+    import torch
+    from ptrmcts import Cnn3Net
+    torch.manual_seed(0)
+    net = Cnn3Net(2, 20)
+    assert sum(p.numel() for p in net.parameters()) == 419_331
+    jobs, mach, valid, mask = _cnn3_batch()
+    logits, v = net(jobs, mach, valid, mask)
+    assert logits.shape == mask.shape and v.shape == (len(mask),)
+    assert torch.isfinite(logits[mask]).all() and (logits[mask] > net.NO_FIT / 2).all()  # every legal pair was scored
+    assert torch.isinf(logits[~mask]).all()
+    (logits[mask].pow(2).sum() + v.pow(2).sum()).backward()
+    assert all(p.grad is not None and p.grad.abs().sum() > 0 for p in net.parameters())
+
+
+def test_cnn3_ignores_job_order_and_empty_slots():
+    import torch
+    from ptrmcts import Cnn3Net
+    torch.manual_seed(0)
+    net = Cnn3Net(2, 20).eval()
+    jobs, mach, valid, mask = _cnn3_batch()
+    B, J, M = len(jobs), jobs.shape[1], mach.shape[1]
+    logits, v = net(jobs, mach, valid, mask)
+    perm = torch.randperm(J)
+    pair = mask[:, :-1].reshape(B, J, M)
+    l2, v2 = net(jobs[:, perm], mach, valid[:, perm], torch.cat([pair[:, perm].reshape(B, -1), mask[:, -1:]], 1))
+    assert torch.allclose(v, v2, atol=1e-5)
+    assert torch.allclose(logits[:, :-1].reshape(B, J, M)[:, perm], l2[:, :-1].reshape(B, J, M), atol=1e-4)
+    # 5 more empty slots change nothing
+    l3, v3 = net(torch.cat([jobs, jobs.new_zeros(B, 5, jobs.shape[2])], 1), mach, torch.cat([valid, valid.new_zeros(B, 5)], 1),
+                 torch.cat([mask[:, :-1], mask.new_zeros(B, 5 * M), mask[:, -1:]], 1))
+    assert torch.allclose(v, v3, atol=1e-5) and torch.allclose(logits[:, :-1], l3[:, :J * M], atol=1e-4)
+    # no waiting job at all: only wait can be scored
+    l4, v4 = net(jobs * 0, mach, valid & False, mask)
+    assert torch.isfinite(v4).all() and torch.isfinite(l4[:, -1][mask[:, -1]]).all()
+
+
+def test_ppo_cnn3_trains_and_evaluates_on_more_jobs(tmp_path, monkeypatch):
+    pytest.importorskip("sb3_contrib")
+    import evaluate
+    import json
+    import ppo
+    out = tmp_path / "m.zip"
+    monkeypatch.setattr(sys, "argv", ["ppo.py", "--workload", "uniform_gamma", "--policy", "cnn3", "--reward", "vs_sjf", "--jobs", "6",
+                                      "--machines", "2", "--steps", "64", "--envs", "2", "--n-steps", "32", "--batch", "32",
+                                      "--epochs", "1", "--out", str(out)])
+    ppo.main()
+    monkeypatch.setattr(sys, "argv", ["evaluate.py", "--ppo", str(out), "--jobs", "15", "--episodes", "1", "--policies", "sjf",
+                                      "--sims", "0", "--max-ticks", "100",  # a barely trained model may only wait
+                                      "--out", str(tmp_path / "e.json")])
+    evaluate.main()
+    e = json.loads((tmp_path / "e.json").read_text())["episodes"]["ppo_tour6"][0]
+    assert e["illegal"] == 0
