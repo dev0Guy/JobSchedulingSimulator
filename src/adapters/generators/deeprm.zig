@@ -1,8 +1,10 @@
 //! DeepRM-style workload (Mao et al., HotNets'16), adapted:
 //!   * identical machines with capacity `cap` on every resource;
 //!   * 80% short jobs (duration 1..short_max), 20% long (long_min..long_max);
-//!   * one random dominant resource with demand in [0.25, 0.5]·cap,
-//!     the others in [0.05, 0.1]·cap; constant over the job's duration.
+//!   * one random dominant resource with demand in [0.25, 0.5]·cap (`main`),
+//!     the others in [0.05, 0.1]·cap (`other`); constant over the job's duration.
+//!     These are the sizes in the paper's text; its authors' code uses twice as
+//!     much: main 0.5-1, other 0.1-0.2.
 const std = @import("std");
 const grid = @import("../../grid.zig");
 const model = @import("../../model.zig");
@@ -17,6 +19,9 @@ pub const DeepRM = struct {
     short_max: u16 = 3,
     long_min: u16 = 10,
     long_max: u16 = 15,
+    /// Demand ranges as fractions of `cap`.
+    main: [2]f64 = .{ 0.25, 0.5 },
+    other: [2]f64 = .{ 0.05, 0.1 },
     prng: std.Random.DefaultPrng = .init(0),
 
     pub fn reset(self: *DeepRM, seed: u64) void {
@@ -44,7 +49,8 @@ pub const DeepRM = struct {
         const c: f64 = @floatFromInt(self.cap);
         const dom = r.uintLessThan(usize, out.layout.n_res);
         for (0..out.layout.n_res) |res| {
-            const frac = if (res == dom) 0.25 + 0.25 * r.float(f64) else 0.05 + 0.05 * r.float(f64);
+            const range = if (res == dom) self.main else self.other;
+            const frac = range[0] + (range[1] - range[0]) * r.float(f64);
             const d: Elem = @intFromFloat(@round(frac * c));
             @memset(out.resourceMut(res)[0..dur], d);
         }

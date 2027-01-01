@@ -13,6 +13,10 @@ const Spec = cli.Spec;
 
 // ---------------------------------------------------------------- generators
 
+fn percent(x: u8) f64 {
+    return @as(f64, @floatFromInt(x)) / 100;
+}
+
 pub fn generator(arena: std.mem.Allocator, io: std.Io, s: Spec) !ports.UsageGenerator {
     if (std.mem.eql(u8, s.name, "random")) {
         try s.only(&.{ "n", "caps", "dur", "demand", "varying", "short", "short_prob", "modes", "sd", "dur_mean", "dur_sd" });
@@ -43,9 +47,12 @@ pub fn generator(arena: std.mem.Allocator, io: std.Io, s: Spec) !ports.UsageGene
         return .init(g);
     }
     if (std.mem.eql(u8, s.name, "deeprm")) {
-        try s.only(&.{ "n", "cap", "short", "long", "short_prob" });
+        try s.only(&.{ "n", "cap", "short", "long", "short_prob", "main", "other" });
         const g = try arena.create(A.generators.DeepRM);
         const long = try s.range(u16, "long", 10, 15);
+        const main = try s.range(u8, "main", 25, 50);
+        const other = try s.range(u8, "other", 5, 10);
+        if (main[1] > 100 or other[1] > 100) return cli.fail("--machines deeprm: main and other are percentages of cap, at most 100", .{});
         g.* = .{
             .n_machines = try s.int(usize, "n", 1),
             .cap = try s.int(Elem, "cap", 100),
@@ -53,6 +60,8 @@ pub fn generator(arena: std.mem.Allocator, io: std.Io, s: Spec) !ports.UsageGene
             .long_min = long[0],
             .long_max = long[1],
             .short_prob = try s.float("short_prob", 0.8),
+            .main = .{ percent(main[0]), percent(main[1]) },
+            .other = .{ percent(other[0]), percent(other[1]) },
         };
         return .init(g);
     }
@@ -113,6 +122,29 @@ fn loadPsplib(arena: std.mem.Allocator, io: std.Io, path: []const u8, acts: *std
         n_ren = @min(n_ren, r);
     }
     return n_ren;
+}
+
+test "deeprm demand ranges: defaults unchanged, main and other in percent" {
+    var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const layout = try sched.grid.Layout.init(3, 20, sched.grid.simd.padding);
+    const buf = try arena.alignedAlloc(Elem, sched.grid.simd.ALIGN, layout.block);
+    inline for (.{ .{ "deeprm", 25, 50, 5, 10 }, .{ "deeprm:main=50-100,other=10-20", 50, 100, 10, 20 } }) |c| {
+        const g = try generator(arena, std.testing.io, try Spec.parse(arena, "--machines", c[0]));
+        g.reset(3);
+        for (0..200) |i| {
+            const out = sched.Usage.fromPool(buf, layout, 0);
+            out.clear();
+            _ = try g.job(.{ .id = @intCast(i), .arrival = 0 }, out);
+            var main_n: usize = 0;
+            for (0..3) |r| {
+                const d = out.row(r)[0];
+                if (d >= c[1] and d <= c[2]) main_n += 1 else try std.testing.expect(d >= c[3] and d <= c[4]);
+            }
+            try std.testing.expectEqual(@as(usize, 1), main_n);
+        }
+    }
 }
 
 test "random spec rejects short_prob outside 0..1, NaN included" {
@@ -376,6 +408,7 @@ pub const list_text =
     \\           dur_mean=0 dur_sd=3: if dur_mean > 0, duration = round(Normal(dur_mean, dur_sd))
     \\           clamped to the dur range (default: uniform over the dur range)
     \\  deeprm   n=1  cap=100  short=3  long=10-15  short_prob=0.8
+    \\           main=25-50  other=5-10   demand in % of cap on the dominant / other resources
     \\           DeepRM workload: 80% short jobs, one dominant resource per job
     \\  psplib   path=<.sm file or dir>  n=1  cap=100  order=random
     \\           PSPLIB (RCPSP) activities as jobs: duration + demand / availability x cap;

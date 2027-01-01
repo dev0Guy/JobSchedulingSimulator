@@ -54,7 +54,7 @@ errors, so typos are caught.
 | Spec | Options | Description |
 |---|---|---|
 | `random` | `n=4 caps=100/80/60/40 dur=1-20 demand=0-30 varying=0` | machine *i* gets `caps[i % len]` on every resource; uniform duration and demand; `varying=1` changes demand at random points during a job |
-| `deeprm` | `n=1 cap=100 short=3 long=10-15 short_prob=0.8` | DeepRM workload: identical machines, 80 % short jobs, one dominant resource per job (25–50 % of cap), others 5–10 % |
+| `deeprm` | `n=1 cap=100 short=3 long=10-15 short_prob=0.8 main=25-50 other=5-10` | DeepRM workload: identical machines, 80 % short jobs, one dominant resource per job (`main`, % of cap), the others `other` %. The defaults are the sizes in the paper's text; `main=50-100,other=10-20` are those in its authors' code |
 | `poisson` | `n=500 rate=1.0` | `n` jobs, exponential gaps, `rate` jobs per tick on average |
 | `mmpp` | `n=500 rate=1.0 ratio=10 calm=40 burst=10` | bursty: alternates calm/burst states (geometric lengths, means in ticks); burst rate = `ratio` × calm rate; long-run mean = `rate` |
 | `pareto` | `n=500 rate=1.0 alpha=1.5` | heavy-tailed gaps, Pareto(α) with mean 1/rate; infinite variance for α ≤ 2 |
