@@ -5,6 +5,7 @@
 | `ptrmcts.py` | Environment config, pointer network, MCTS, replay-based state restore |
 | `train.py` | Behaviour-cloning warm start, then AlphaZero-style MCTS self-play |
 | `evaluate.py` | Seeded evaluation of the learned policy and every built-in heuristic |
+| `similar/` | Methods of eight related papers on one shared problem, see its README |
 
 ```bash
 zig build lib
