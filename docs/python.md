@@ -108,7 +108,7 @@ and is treated as *wait* (`info["illegal"] = True`). Use
 ### Baselines at native speed
 
 ```python
-env.run_policy("sjf", seed=1000)    # fifo | fifo_strict | sjf | best_fit | tetris | tetris_srpt[:weight=2] | packer | area_first | sjf_tetris | sjf_best_fit | adaptive_fit | random
+env.run_policy("sjf", seed=1000)    # fifo | fifo_strict | sjf | best_fit | tetris | tetris_srpt[:weight=2] | packer | area_first | sjf_tetris | sjf_best_fit | adaptive_fit | lpt | l2 | knapsack | knapsack_search[:restarts=50] | random
 ```
 
 runs a whole episode inside Zig with a built-in heuristic and returns the

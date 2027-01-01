@@ -13,8 +13,8 @@ several machines and several resources. Code: [src/adapters/policies/](../src/ad
   full resource is enough to block a job, however free the others are.
 - **One machine per job.** A job is never split, moved or preempted.
 - **Only arrived jobs.** Policies see the waiting pool, not future arrivals.
-- **No reservations.** Every policy except `fifo_strict` places something
-  whenever any job fits. A large job can therefore be passed over repeatedly.
+- **No reservations.** Every policy except `fifo_strict` and `knapsack_search`
+  places something whenever any job fits. A large job can therefore be passed over repeatedly.
 
 ## Overview
 
@@ -31,6 +31,10 @@ several machines and several resources. Code: [src/adapters/policies/](../src/ad
 | `sjf_tetris` | shortest, ties by alignment | alignment | as `tetris` |
 | `sjf_best_fit` | shortest, ties by capacity left | capacity left | as `best_fit` |
 | `adaptive_fit` | size, fit and length combined (pair) | same score | sum and largest, fractions of capacity |
+| `lpt` | longest duration that fits, ties by alignment | alignment | as `tetris` |
+| `l2` | demand nearest to the free capacity (pair) | same score | sum of squares, normalized |
+| `knapsack` | best *set* of jobs for one machine | machine 0 first, then 1, ... | weighted by waiting work |
+| `knapsack_search` | the shortest of several whole `knapsack` plans | same plan | as `knapsack` |
 | `random` | random fitting pair | same draw | fit check only |
 
 "First" means the lowest machine index. "Pair" means that every fitting
@@ -43,7 +47,7 @@ then the lower job slot; between equally good machines, the first one.
 which matters when capacities or current loads differ.
 
 **Multiple resources.** All scores *add* over resources with equal weight.
-None looks specifically at the bottleneck resource. Normalized scores treat
+Only `knapsack` (and its search) looks at the bottleneck resource. Normalized scores treat
 10 % of CPU like 10 % of memory; raw-unit scores (`area_first`, `packer`) give
 more weight to a resource that is measured in larger numbers.
 
@@ -213,6 +217,54 @@ job arrives at tick 0. The weights are options (`dur`, `queue`, `size`, `peak`,
 `left`, `imbalance`, `align`, `age`), e.g. `adaptive_fit:queue=1,left=3`; see
 [custom_vs_sjf_best_fit.md](custom_vs_sjf_best_fit.md) for how they were tuned.
 
+### `lpt`
+Longest Processing Time first (Graham, 1969): the longest job that fits. Equal
+durations, and the machine, are decided by `tetris` alignment. Long jobs started
+late stick out at the end, so starting them first shortens the makespan.
+
+### `l2`
+Norm-based Greedy for vector bin packing ([Panigrahy et al., 2011](https://www.microsoft.com/en-us/research/wp-content/uploads/2011/01/VBPackingESA11.pdf)):
+the pair whose demand is nearest to what the machine has free,
+
+    min Σ_r ((free[r][0] − d[r][0]) / cap[r])²
+
+Current tick only; duration plays no role. This is the unweighted version.
+
+### `knapsack`
+All rules above choose one job at a time and can leave a gap that no remaining
+job fills. `knapsack` chooses the whole *set* of jobs for a machine at once:
+among all sets that fit together now, the one with the highest total value,
+
+    value(j) = Σ_r w[r] · d[j][r] / cap[r] · (1 + length · dur / longest waiting job)
+    w[r]     = (waiting work on resource r / its mean over resources) ^ balance
+
+- `length` (default 0.3) prefers long jobs, so that none is left for the end.
+- `balance` (default 8) prefers the resource with the most work still waiting.
+
+The set is found by dynamic programming over the free capacity of the two most
+loaded resources. With one or two resources and capacities up to 128 it is the
+best set; larger capacities are rounded to 128 steps, and with three or more
+resources the others are only checked for fit, so the set is good but not proven
+best. Demand that changes over time is treated as constant at its peak.
+
+The idea is not new: Minimum Bin Slack fills one bin at a time as full as
+possible (Gupta & Ho, 1999, [doi](https://doi.org/10.1080/095372899232894)), and
+the Lookahead Optimizing Scheduler picks the set of queued jobs that uses most
+processors by dynamic programming ([Shmueli & Feitelson, 2005](https://doi.org/10.1016/j.jpdc.2005.05.003)).
+The two weights are added here.
+
+The policy keeps the chosen set until the tick ends. Asking a fresh copy after
+every placement (`policy_action` from Python) chooses again each time and can
+give a slightly different schedule than `run_policy`.
+
+### `knapsack_search`
+Builds the `knapsack` schedule for all waiting jobs, then `restarts` (default 20)
+more with randomly varied settings and job values, and follows the shortest. It
+stops early when a schedule reaches the lower bound (total work / capacity, or
+the longest job). On a batch it is never longer than `knapsack`, and the same
+seed gives the same schedule. It costs about `restarts` times as much. With
+arrivals it plans again for the jobs present whenever one arrives.
+
 ### `random`
 **Idea:** a baseline without any rule.
 
@@ -283,6 +335,8 @@ Every job fits on both machines. Scores (bold = chosen):
 | `sjf_tetris` | C → M1 | shortest are B and C; best alignment is 3.00 |
 | `sjf_best_fit` | C → M1 | shortest are B and C; least left is 0.50 |
 | `adaptive_fit` | C → M1 | −0.40; next best is D → M1 with −1.50 |
+| `lpt` | D → M1 | D is longest; alignment 8.25 beats 6.00 |
+| `l2` | C → M1 | (15/60)² + (20/80)² = 0.125 is the smallest distance |
 
 `random` picks each of the 8 pairs with probability 1/8. The table of first
 placements is checked by the test "scenario: first placement of every

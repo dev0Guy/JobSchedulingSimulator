@@ -296,6 +296,10 @@ pub const policy_types = .{
     A.policies.SjfTetris,
     A.policies.SjfBestFit,
     A.policies.AdaptiveFit,
+    A.policies.Lpt,
+    A.policies.L2,
+    A.policies.Knapsack,
+    A.policies.KnapsackSearch,
 };
 
 pub fn hasPolicy(name: []const u8) bool {
@@ -402,6 +406,10 @@ pub const list_text =
     \\  tetris_srpt  weight=1.5   tetris alignment minus weight x shortest-job term (Grandl et al.)
     \\               0 = pure tetris (packing, makespan), ~2 = close to sjf (slowdown)
     \\  packer       DeepRM's Packer: max free-now . demand (unnormalized, current tick only)
+    \\  lpt          longest job that fits now, ties by tetris alignment (makespan)
+    \\  l2           pair whose demand is nearest to the free capacity (vector bin packing)
+    \\  knapsack     length=0.3  balance=8   best set of jobs per machine, not one at a time (makespan)
+    \\  knapsack_search restarts=20  the shortest of several varied knapsack schedules (makespan, batch jobs)
     \\
     \\Rewards (--reward), per elapsed tick:
     \\  neg_in_system           -(waiting + running)        (default)

@@ -46,6 +46,7 @@ from sched_env import SchedEnv
 
 BUILTIN = ["fifo", "sjf", "best_fit", "tetris", "tetris_srpt", "packer",
            "area_first", "sjf_tetris", "sjf_best_fit", "adaptive_fit", "random"]
+# also available with --policies: lpt, l2, knapsack, knapsack_search (docs/heuristics.md)
 
 
 def read_trace(path: Path) -> tuple[dict, dict]:

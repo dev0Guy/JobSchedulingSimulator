@@ -901,7 +901,7 @@ test "property: engine matches the naive reference on random workloads" {
 test "property: cached pair scores give the same decision as a fresh scan" {
     // A long-lived policy (incremental cache) against a fresh copy at every
     // step (full rescan), over many placements per tick and time advances.
-    inline for (.{ A.policies.BestFit, A.policies.Tetris, A.policies.TetrisSrpt, A.policies.Packer }) |P| {
+    inline for (.{ A.policies.BestFit, A.policies.Tetris, A.policies.TetrisSrpt, A.policies.Packer, A.policies.Lpt, A.policies.L2 }) |P| {
         for (0..4) |seed| {
             var arr = A.arrivals.Poisson{ .total = 400, .rate = 4 };
             var gen = A.generators.RandomProfiles{ .n_machines = 6, .varying = true };
@@ -1115,6 +1115,8 @@ test "scenario: first placement of every heuristic (docs/heuristics.md)" {
         .{ P.SjfTetris, 2, 1 },
         .{ P.SjfBestFit, 2, 1 },
         .{ P.AdaptiveFit, 2, 1 },
+        .{ P.Lpt, 3, 1 },
+        .{ P.L2, 2, 1 },
     }) |c| {
         var p = c[0]{};
         defer sched.ports.policy.deinitIfAny(c[0], &p);
@@ -1182,5 +1184,72 @@ test "scenario: adaptive_fit prefers short jobs only when the queue is long" {
         defer p.deinit();
         const st = sim.eng.state();
         try testing.expectEqual(sim.slotOf(c[1]), p.decide(&st).place.slot);
+    }
+}
+
+test "scenario: knapsack fills the machine where one-at-a-time rules leave a gap" {
+    // One machine, one resource, capacity 100, every job 1 tick long.
+    // Demands add up to 200, so 2 ticks is the best possible:
+    //   knapsack: {50, 30, 20} and {40, 35, 25}, both exactly 100.
+    //   tetris:   50 + 40 = 90, then 35 + 30 + 25 = 90, then 20: 3 ticks.
+    const jobs = [_]JobSpec{
+        .{ .dur = 1, .demand = &.{50} }, .{ .dur = 1, .demand = &.{40} }, .{ .dur = 1, .demand = &.{35} },
+        .{ .dur = 1, .demand = &.{30} }, .{ .dur = 1, .demand = &.{25} }, .{ .dur = 1, .demand = &.{20} },
+    };
+    inline for (.{
+        .{ A.policies.Tetris, 3 },
+        .{ A.policies.Knapsack, 2 },
+        .{ A.policies.KnapsackSearch, 2 },
+    }) |c| {
+        var sim = Sim{ .script = .{ .caps = &.{100}, .n_res = 1, .jobs = &jobs } };
+        try sim.start(cfg1(1, 8));
+        defer sim.deinit();
+        var p = c[0]{};
+        defer sched.ports.policy.deinitIfAny(c[0], &p);
+        const s = try sim.eng.run(&p, 1000);
+        try testing.expectEqual(@as(i64, c[1]), s.makespan);
+        try testing.expectEqual(@as(usize, 0), s.illegal);
+    }
+}
+
+test "property: knapsack policies place every job legally" {
+    // 1 to 3 resources, unequal machines, demand that changes over time, jobs
+    // arriving over time: assumptions of the plan that do not hold here must
+    // cost quality only, never a legal schedule.
+    inline for (.{ A.policies.Knapsack, A.policies.KnapsackSearch }) |P| {
+        for (1..4) |n_res| for ([_]bool{ false, true }) |varying| {
+            var arr = A.arrivals.Poisson{ .total = 120, .rate = 2 };
+            var gen = A.generators.RandomProfiles{ .n_machines = 3, .varying = varying };
+            var eng = try sched.Engine.init(testing.allocator, .{ .n_res = n_res, .n_ticks = 30, .max_jobs = 128 }, .init(&arr), .init(&gen));
+            defer eng.deinit();
+            try eng.reset(n_res);
+            var p = P{};
+            defer p.deinit();
+            sched.ports.policy.resetIfAny(P, &p, 1);
+            const s = try eng.run(&p, 100_000);
+            try testing.expect(eng.finished);
+            try testing.expectEqual(@as(usize, 0), s.illegal);
+            try testing.expectEqual(s.arrived - s.rejected, s.placed);
+        };
+    }
+}
+
+test "property: knapsack_search is reproducible and never longer than knapsack on a batch" {
+    for (0..5) |seed| {
+        var makespan: [3]i64 = undefined;
+        inline for (.{ A.policies.Knapsack, A.policies.KnapsackSearch, A.policies.KnapsackSearch }, 0..) |P, i| {
+            var arr = A.arrivals.Poisson{ .total = 60, .rate = 1e9 };
+            var gen = A.generators.DeepRM{ .n_machines = 2 };
+            var eng = try sched.Engine.init(testing.allocator, .{ .n_res = 2, .n_ticks = 20, .max_jobs = 64 }, .init(&arr), .init(&gen));
+            defer eng.deinit();
+            try eng.reset(seed);
+            try testing.expectEqual(@as(usize, 60), eng.jobs.count); // all here at tick 0
+            var p = P{};
+            defer p.deinit();
+            sched.ports.policy.resetIfAny(P, &p, seed);
+            makespan[i] = (try eng.run(&p, 100_000)).makespan;
+        }
+        try testing.expect(makespan[1] <= makespan[0]);
+        try testing.expectEqual(makespan[1], makespan[2]);
     }
 }

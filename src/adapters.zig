@@ -12,6 +12,10 @@ pub const policies = struct {
     pub const SjfTetris = @import("adapters/policies/sjf_pack.zig").SjfTetris;
     pub const SjfBestFit = @import("adapters/policies/sjf_pack.zig").SjfBestFit;
     pub const AdaptiveFit = @import("adapters/policies/adaptive_fit.zig").AdaptiveFit;
+    pub const Lpt = @import("adapters/policies/makespan_rules.zig").Lpt;
+    pub const L2 = @import("adapters/policies/makespan_rules.zig").L2;
+    pub const Knapsack = @import("adapters/policies/knapsack.zig").Knapsack;
+    pub const KnapsackSearch = @import("adapters/policies/knapsack_search.zig").KnapsackSearch;
 };
 
 pub const arrivals = struct {
