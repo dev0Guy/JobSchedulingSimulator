@@ -5,6 +5,7 @@
 | `ptrmcts.py` | Environment config, pointer network, MCTS, replay-based state restore |
 | `train.py` | Behaviour-cloning warm start, then AlphaZero-style MCTS self-play |
 | `evaluate.py` | Seeded evaluation of the learned policy and every built-in heuristic |
+| `futurecnn/` | FutureCNN for many jobs at tick 0: teacher, self-correction and search, see its README |
 | `similar/` | Methods of eight related papers on one shared problem, see its README |
 
 ```bash
