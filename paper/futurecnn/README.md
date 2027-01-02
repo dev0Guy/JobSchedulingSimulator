@@ -37,29 +37,30 @@ One finish per action is not enough: on 200 heavy jobs, chance in one finish was
 ## Results
 
 2 machines, 3 resources, 200 jobs (`deeprm:n=2,main=50-100,other=10-20`), test seeds
-10^12 + i. **One training seed.** Intervals are paired, 95%, over the test workloads only.
+10^12 + i. **Mean of three networks trained from scratch.** Intervals are paired, 95%, over
+the test workloads only.
 
 | Alone, 500 workloads | Makespan | FutureCNN minus it |
 |---|---|---|
-| **FutureCNN** | **224.74** | |
-| FutureCNN after step 2 (copying only) | 225.68 | -0.94 +- 0.29 |
-| knapsack | 226.35 | -1.61 +- 0.42 |
-| tetris | 228.11 | -3.37 +- 0.35 |
-| lpt | 228.48 | -3.74 +- 0.38 |
-| sjf | 242.08 | -17.34 +- 0.52 |
+| **FutureCNN** (seeds: 224.74, 224.58, 224.88) | **224.73** | |
+| FutureCNN after step 2, copying only | 225.68 | -0.95 (each seed -0.84 to -1.06, +- 0.29) |
+| knapsack | 226.35 | -1.62 +- 0.38 |
+| tetris | 228.11 | -3.38 +- 0.31 |
+| lpt | 228.48 | -3.75 +- 0.34 |
+| sjf | 242.08 | -17.35 +- 0.51 |
 
 | With search | Makespan | Search with FutureCNN minus it | Seconds per workload |
 |---|---|---|---|
-| **Search with FutureCNN**, 200 workloads | **220.69** | | 12 |
-| Search without a network, 200 workloads | 221.15 | -0.46 +- 0.18 | 4 |
-| knapsack_search, first 100 (FutureCNN: 218.39) | 219.90 | -1.51 +- 0.38 | 0.3 |
+| **Search with FutureCNN**, 200 workloads (220.69, 220.86, 220.66) | **220.73** | | 12 |
+| Search without a network, 200 workloads | 221.15 | -0.41 +- 0.16 | 4 |
+| knapsack_search, first 100 (FutureCNN: 218.45) | 219.90 | -1.45 +- 0.39 | 0.3 |
 
 The search comparisons are **not at equal time**. Deciding alone, FutureCNN is worse than
-knapsack_search (222.61 against 219.90 on the first 100).
+knapsack_search (seed 1: 222.61 against 219.90 on the first 100).
 
 These numbers come from the research version of this code, trained with the settings in
-`run.py` except for 1,498 and 1,306 training workloads in the two rounds, and workloads drawn
+`run.py` except for about 1,500 and 1,300 training workloads in the two rounds, and workloads drawn
 from a copy of the generator. This cleaned-up version gave the same search results on 12 of 12
-workloads checked; it has not been trained at full length. GRPO after step 4 was tried and made
+workloads checked; it has not been trained at full length. GRPO after step 4 was tried on one seed and made
 the network worse, so it is not included. A version with max pooling and more layers after
-combining was also worse (226.80 against 225.68 after step 2, in equal time).
+combining was also worse (226.80 against 225.68 after step 2, one seed, in equal time).
